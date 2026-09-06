@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "football-card-fantasy",
+  "main": "./apps/api/src/index.ts",
+  "compatibility_date": "2025-01-01",
+  "assets": {
+    "directory": "./apps/web/dist",
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "fb-card-db",
+      "database_id": "e516fbe2-c1ab-4ed3-940c-416538911e63"
+    }
+  ]
+}

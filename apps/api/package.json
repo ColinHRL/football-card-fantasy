@@ -1,0 +1,18 @@
+{
+  "name": "api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --config ../../wrangler.jsonc --local --port 8787",
+    "build": "tsc -p tsconfig.json",
+    "deploy": "wrangler deploy --config ../../wrangler.jsonc"
+  },
+  "dependencies": {
+    "hono": "^4.8.12"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250821.0",
+    "typescript": "~5.9.2",
+    "wrangler": "^4.37.0"
+  }
+}
