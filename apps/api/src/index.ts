@@ -1187,6 +1187,9 @@ app.post('/api/teams/:teamId/booster', async (c) => {
 
   const team = await ensureTeam(matchedLeague, c.req.param('teamId'));
   ensureTeamOwner(team, user.id);
+  if (team.pendingBooster.length > 0) {
+    return c.json({ error: 'Resolve the pending booster before opening another one.' }, 409);
+  }
   const catalogPlayers = await getEligiblePlayers(c.env.DB, ['QB', 'RB', 'WR', 'TE', 'K', 'DEF']);
   if (catalogPlayers.length === 0) {
     return c.json({ error: 'Player catalog is unavailable. Sync player data and try again.' }, 503);
@@ -1197,6 +1200,47 @@ app.post('/api/teams/:teamId/booster', async (c) => {
   await saveTeam(c.env.DB, matchedLeague.id, team);
   await saveLeague(c.env.DB, matchedLeague);
   return c.json({ teamId: team.id, booster });
+});
+
+app.post('/api/teams/:teamId/cards/discard', async (c) => {
+  const user = await requireUser(c);
+  const rows = await c.env.DB.prepare('SELECT * FROM leagues ORDER BY updated_at DESC').all<any>();
+  let matchedLeague: League | null = null;
+
+  for (const row of rows.results ?? []) {
+    const maybe = await ensureLeague(c.env.DB, row.id);
+    if (maybe.teams.some((team) => team.id === c.req.param('teamId'))) {
+      await ensureUserLeagueMembership(c.env.DB, user.id, maybe.id);
+      matchedLeague = maybe;
+      break;
+    }
+  }
+
+  if (!matchedLeague) {
+    return c.json({ error: 'Team not found.' }, 404);
+  }
+
+  const team = await ensureTeam(matchedLeague, c.req.param('teamId'));
+  ensureTeamOwner(team, user.id);
+  const payload = await c.req.json<{ discardCardIds: string[] }>();
+  const discardCardIds = Array.from(new Set(payload?.discardCardIds ?? []));
+  const invalidCardId = discardCardIds.find((cardId) => !team.cards.some((card) => card.id === cardId));
+
+  if (invalidCardId) {
+    return c.json({ error: 'Every discarded card must belong to the team roster.' }, 400);
+  }
+
+  const nextCards = team.cards.filter((card) => !discardCardIds.includes(card.id));
+  if (!isValidRoster(nextCards)) {
+    return c.json({ error: 'The update would violate the roster rules.' }, 409);
+  }
+
+  team.cards = nextCards;
+  team.lineup = team.lineup.filter((card) => !discardCardIds.includes(card.id));
+  matchedLeague.updatedAt = new Date().toISOString();
+  await saveTeam(c.env.DB, matchedLeague.id, team);
+  await saveLeague(c.env.DB, matchedLeague);
+  return c.json({ team, roster: team.cards });
 });
 
 app.delete('/api/teams/:teamId/cards/:cardId', async (c) => {
@@ -1256,18 +1300,26 @@ app.post('/api/teams/:teamId/booster/discard', async (c) => {
 
   const team = await ensureTeam(matchedLeague, c.req.param('teamId'));
   ensureTeamOwner(team, user.id);
-  const payload = await c.req.json<{ discardCardIds: string[] }>();
-  const discardCardIds = payload?.discardCardIds ?? [];
+  const payload = await c.req.json<{ discardBoosterCardIds?: string[]; discardCardIds?: string[] }>();
+  const discardBoosterCardIds = Array.from(new Set(
+    payload?.discardBoosterCardIds ?? payload?.discardCardIds ?? [],
+  ));
 
-  if (discardCardIds.length !== team.pendingBooster.length) {
-    return c.json({ error: 'Discard count must match the booster pack size.' }, 400);
+  if (team.pendingBooster.length === 0) {
+    return c.json({ error: 'No booster is pending review.' }, 409);
   }
 
-  const keptCards = team.cards.filter((card) => !discardCardIds.includes(card.id));
-  const nextRoster = [...keptCards, ...team.pendingBooster];
+  const invalidCardId = discardBoosterCardIds.find(
+    (cardId) => !team.pendingBooster.some((card) => card.id === cardId),
+  );
+  if (invalidCardId) {
+    return c.json({ error: 'Every discarded card must belong to the pending booster.' }, 400);
+  }
 
+  const keptBoosterCards = team.pendingBooster.filter((card) => !discardBoosterCardIds.includes(card.id));
+  const nextRoster = [...team.cards, ...keptBoosterCards];
   if (!isValidRoster(nextRoster)) {
-    return c.json({ error: 'The update would violate the roster rules.' }, 400);
+    return c.json({ error: 'Discard more booster cards to satisfy the roster limit.' }, 409);
   }
 
   team.cards = nextRoster;

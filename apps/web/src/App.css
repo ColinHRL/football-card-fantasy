@@ -481,6 +481,48 @@ button:disabled {
  font-size: 0.8rem;
 }
 
+.roster-filter-bar {
+ display: flex;
+ align-items: center;
+ justify-content: space-between;
+ gap: 16px;
+ padding: 12px 14px;
+ background: rgba(8, 13, 20, 0.46);
+ border: 1px solid rgba(146, 164, 194, 0.16);
+ border-radius: 12px;
+}
+
+.roster-filter-bar > div:first-child {
+ display: flex;
+ flex-direction: column;
+}
+
+.roster-filter-bar span {
+ color: #89a0bb;
+ font-size: 0.72rem;
+}
+
+.position-filters {
+ display: flex;
+ flex-wrap: wrap;
+ gap: 6px;
+}
+
+.position-filter {
+ min-width: 42px;
+ padding: 7px 10px;
+ color: #9fb6d2;
+ background: rgba(142, 197, 255, 0.06);
+ border: 1px solid rgba(142, 197, 255, 0.18);
+}
+
+.position-filter:hover,
+.position-filter.active {
+ color: #07111d;
+ background: #8ec5ff;
+ border-color: #b9ddff;
+}
+
 .roster-list,
 .booster-cards,
 .trade-columns {
@@ -626,6 +668,96 @@ button:disabled {
  backdrop-filter: blur(8px);
 }
 
+.award-review-modal {
+ display: flex;
+ flex-direction: column;
+ gap: 18px;
+ width: min(1180px, 100%);
+ max-height: min(900px, calc(100vh - 40px));
+ padding: 24px;
+ overflow: hidden;
+ background: linear-gradient(160deg, #14243a, #080f19);
+ border: 1px solid rgba(146, 164, 194, 0.28);
+ border-radius: 18px;
+ box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55);
+}
+
+.award-review-header {
+ display: flex;
+ align-items: flex-start;
+ justify-content: space-between;
+ gap: 20px;
+}
+
+.award-review-header h2,
+.award-review-header p {
+ margin-bottom: 6px;
+}
+
+.award-review-header p:last-child {
+ color: #b8c8dd;
+}
+
+.icon-button {
+ min-width: 36px;
+ padding: 5px 10px;
+ color: #b8c8dd;
+ background: transparent;
+ border: 1px solid rgba(146, 164, 194, 0.2);
+ font-size: 1.2rem;
+}
+
+.award-card-grid {
+ display: grid;
+ grid-template-columns: repeat(4, minmax(0, 1fr));
+ gap: 14px;
+ min-height: 0;
+ padding: 2px 4px 8px 2px;
+ overflow-y: auto;
+}
+
+.award-review-error {
+ flex-shrink: 0;
+ margin: 0;
+}
+
+.award-card {
+ display: flex;
+ flex-direction: column;
+ gap: 8px;
+ min-width: 0;
+ padding: 8px;
+ border: 1px solid rgba(108, 199, 255, 0.24);
+ border-radius: 16px;
+ transition: opacity 0.15s ease, border-color 0.15s ease;
+}
+
+.award-card.discarded {
+ opacity: 0.58;
+ border-color: rgba(255, 120, 120, 0.42);
+}
+
+.award-card-actions {
+ display: grid;
+ grid-template-columns: 1fr 1fr;
+ gap: 6px;
+}
+
+.award-review-footer {
+ display: flex;
+ align-items: center;
+ justify-content: space-between;
+ gap: 18px;
+ padding-top: 14px;
+ border-top: 1px solid rgba(146, 164, 194, 0.16);
+ color: #a9bfd8;
+ font-size: 0.84rem;
+}
+
+.award-review-footer .modal-actions {
+ min-width: 290px;
+}
+
 .confirmation-modal {
  width: min(440px, 100%);
  padding: 26px;
@@ -672,7 +804,7 @@ button:disabled {
 .confirmation-card > span {
  width: 56px;
  height: 56px;
- object-fit: cover;
+ object-fit: contain;
  background: rgba(8, 13, 20, 0.8);
  border-radius: 9px;
 }
@@ -733,8 +865,8 @@ button:disabled {
  display: block;
  width: 100%;
  height: 100%;
- object-fit: cover;
- object-position: center 18%;
+ object-fit: contain;
+ object-position: center bottom;
 }
 
 .player-fallback {
@@ -857,6 +989,27 @@ button:disabled {
 .lineup-box h4,
 .booster-box h4 {
  margin: 0 0 10px;
+}
+
+.booster-box {
+ display: flex;
+ align-items: center;
+ justify-content: space-between;
+ gap: 16px;
+ padding: 14px;
+ background: rgba(108, 199, 255, 0.06);
+ border: 1px solid rgba(108, 199, 255, 0.2);
+ border-radius: 12px;
+}
+
+.booster-box h4,
+.booster-box p {
+ margin: 0;
+}
+
+.booster-box p {
+ color: #9fb6d2;
+ font-size: 0.8rem;
 }
 
 .lineup-box p {
@@ -1090,6 +1243,20 @@ button:disabled {
    grid-template-columns: 1fr;
  }
 
+ .award-card-grid {
+   grid-template-columns: repeat(2, minmax(0, 1fr));
+ }
+
+ .roster-filter-bar,
+ .award-review-footer {
+   align-items: stretch;
+   flex-direction: column;
+ }
+
+ .award-review-footer .modal-actions {
+   min-width: 0;
+ }
+
  .topbar {
    flex-direction: column;
    align-items: flex-start;
@@ -1107,7 +1274,22 @@ button:disabled {
 }
 
 @media (max-width: 560px) {
- .roster-list {
+ .roster-list,
+ .award-card-grid {
+   grid-template-columns: 1fr;
+ }
+
+ .award-backdrop {
+   padding: 10px;
+ }
+
+ .award-review-modal {
+   max-height: calc(100vh - 20px);
+   padding: 16px;
+ }
+
+ .award-card-actions,
+ .award-review-footer .modal-actions {
    grid-template-columns: 1fr;
  }
 }

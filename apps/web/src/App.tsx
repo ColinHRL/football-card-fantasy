@@ -85,6 +85,14 @@ type PlayerDataStatus = {
   }
 }
 
+type PositionFilter = 'ALL' | 'QB' | 'RB' | 'WR' | 'TE' | 'K' | 'DEF'
+type AwardReview = {
+  teamId: string
+  kind: 'starter' | 'booster'
+  cards: Card[]
+}
+
+const POSITION_FILTERS: PositionFilter[] = ['ALL', 'QB', 'RB', 'WR', 'TE', 'K', 'DEF']
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? '/api'
 const TOKEN_KEY = 'football-card-fantasy-token'
 
@@ -143,6 +151,28 @@ function getRosterStatusLabel(status?: string) {
   return ({ ACT: 'Active', IR: 'Injured reserve', PUP: 'PUP', SUS: 'Suspended', CUT: 'Free agent' } as Record<string, string>)[status ?? ''] ?? status ?? 'Active'
 }
 
+function PositionFilters({ value, onChange, label = 'Filter players by position' }: {
+  value: PositionFilter
+  onChange: (position: PositionFilter) => void
+  label?: string
+}) {
+  return (
+    <div className="position-filters" role="group" aria-label={label}>
+      {POSITION_FILTERS.map((position) => (
+        <button
+          key={position}
+          type="button"
+          className={position === value ? 'position-filter active' : 'position-filter'}
+          aria-pressed={position === value}
+          onClick={() => onChange(position)}
+        >
+          {position === 'ALL' ? 'All' : position}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 function PlayerCard({ card }: { card: Card }) {
   const initials = card.name.split(' ').map((part) => part[0]).slice(0, 2).join('')
 
@@ -172,6 +202,70 @@ function PlayerCard({ card }: { card: Card }) {
   )
 }
 
+function AwardReviewModal({ review, saving, errorMessage, onClose, onSave }: {
+  review: AwardReview
+  saving: boolean
+  errorMessage: string
+  onClose: () => void
+  onSave: (discardCardIds: string[]) => void
+}) {
+  const [discardCardIds, setDiscardCardIds] = useState<string[]>([])
+  const [positionFilter, setPositionFilter] = useState<PositionFilter>('ALL')
+  const visibleCards = review.cards.filter((card) => positionFilter === 'ALL' || card.position === positionFilter)
+  const title = review.kind === 'starter' ? 'Review your starter deck' : 'Review your booster pack'
+
+  const setDiscarded = (cardId: string, discarded: boolean) => {
+    setDiscardCardIds((current) => discarded
+      ? current.includes(cardId) ? current : [...current, cardId]
+      : current.filter((id) => id !== cardId))
+  }
+
+  return (
+    <div className="modal-backdrop award-backdrop" role="presentation" onMouseDown={(event) => {
+      if (event.target === event.currentTarget && !saving) {
+        onClose()
+      }
+    }}>
+      <section className="award-review-modal" role="dialog" aria-modal="true" aria-labelledby="award-review-title">
+        <div className="award-review-header">
+          <div>
+            <p className="eyebrow">{review.kind === 'starter' ? 'Team created' : 'Booster opened'}</p>
+            <h2 id="award-review-title">{title}</h2>
+            <p>Choose which new cards to keep. Discarded cards will not be added to your roster.</p>
+          </div>
+          <button type="button" className="icon-button" onClick={onClose} disabled={saving} aria-label="Close card review">×</button>
+        </div>
+        <PositionFilters value={positionFilter} onChange={setPositionFilter} label="Filter new cards by position" />
+        {errorMessage && <div className="banner error award-review-error" role="alert">{errorMessage}</div>}
+        <div className="award-card-grid">
+          {visibleCards.map((card) => {
+            const discarded = discardCardIds.includes(card.id)
+            return (
+              <div key={card.id} className={discarded ? 'award-card discarded' : 'award-card'}>
+                <PlayerCard card={card} />
+                <div className="award-card-actions">
+                  <button type="button" className={discarded ? 'secondary-button' : ''} onClick={() => setDiscarded(card.id, false)} aria-pressed={!discarded}>Keep</button>
+                  <button type="button" className={discarded ? 'danger-button' : 'secondary-button'} onClick={() => setDiscarded(card.id, true)} aria-pressed={discarded}>Discard</button>
+                </div>
+              </div>
+            )
+          })}
+          {visibleCards.length === 0 && <p className="empty-lane">No new cards at this position.</p>}
+        </div>
+        <div className="award-review-footer">
+          <span>{review.cards.length - discardCardIds.length} keeping · {discardCardIds.length} discarding</span>
+          <div className="modal-actions">
+            <button type="button" className="secondary-button" onClick={onClose} disabled={saving}>Review later</button>
+            <button type="button" onClick={() => onSave(discardCardIds)} disabled={saving}>
+              {saving ? 'Saving…' : 'Save choices'}
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+  )
+}
+
 function App() {
   const [user, setUser] = useState<User | null>(null)
   const [activeTab, setActiveTab] = useState<'dashboard' | 'account' | 'league' | 'team' | 'season' | 'trades' | 'signin' | 'guide'>('signin')
@@ -193,10 +287,12 @@ function App() {
     offeredCardIds: [] as string[],
     requestedCardIds: [] as string[],
   })
-  const [discardIds, setDiscardIds] = useState<string[]>([])
   const [lineupDrafts, setLineupDrafts] = useState<Record<string, string[]>>({})
   const [swapCandidateId, setSwapCandidateId] = useState<string | null>(null)
   const [cardPendingDrop, setCardPendingDrop] = useState<{ teamId: string; card: Card } | null>(null)
+  const [awardReview, setAwardReview] = useState<AwardReview | null>(null)
+  const [awardSaving, setAwardSaving] = useState(false)
+  const [rosterPositionFilter, setRosterPositionFilter] = useState<PositionFilter>('ALL')
   const [lineupSaving, setLineupSaving] = useState(false)
   const [statusMessage, setStatusMessage] = useState('')
   const [errorMessage, setErrorMessage] = useState('')
@@ -340,7 +436,7 @@ function App() {
 
     try {
       const isComputer = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('data-computer-team') === 'true' || teamForm.isComputer
-      await apiRequest(`/leagues/${league.id}/teams`, {
+      const createdTeam = await apiRequest<Team>(`/leagues/${league.id}/teams`, {
         method: 'POST',
         body: JSON.stringify({
           ...teamForm,
@@ -351,6 +447,9 @@ function App() {
       setStatusMessage(`Team ${teamForm.name} created.`)
       setErrorMessage('')
       await refreshLeague()
+      if (!createdTeam.isComputer) {
+        setAwardReview({ teamId: createdTeam.id, kind: 'starter', cards: createdTeam.cards })
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Team creation failed.'
       setErrorMessage(message)
@@ -383,6 +482,7 @@ function App() {
       })
       setStatusMessage(`Booster opened for ${data.teamId}.`)
       setErrorMessage('')
+      setAwardReview({ teamId: data.teamId, kind: 'booster', cards: data.booster })
       await refreshLeague()
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Could not open booster.'
@@ -390,34 +490,32 @@ function App() {
     }
   }
 
-  const resolveBooster = async (teamId: string) => {
-    if (!league) {
+  const saveAwardChoices = async (discardCardIds: string[]) => {
+    if (!awardReview) {
       return
     }
 
-    const team = league.teams.find((candidate) => candidate.id === teamId)
-    if (!team || team.pendingBooster.length === 0) {
-      setErrorMessage('No booster available to resolve.')
-      return
-    }
-
-    if (discardIds.length !== team.pendingBooster.length) {
-      setErrorMessage(`Select exactly ${team.pendingBooster.length} roster cards to discard.`)
-      return
-    }
-
+    setAwardSaving(true)
+    setErrorMessage('')
     try {
-      await apiRequest(`/teams/${teamId}/booster/discard`, {
+      const path = awardReview.kind === 'booster'
+        ? `/teams/${awardReview.teamId}/booster/discard`
+        : `/teams/${awardReview.teamId}/cards/discard`
+      await apiRequest(path, {
         method: 'POST',
-        body: JSON.stringify({ discardCardIds: discardIds }),
+        body: JSON.stringify(awardReview.kind === 'booster'
+          ? { discardBoosterCardIds: discardCardIds }
+          : { discardCardIds }),
       })
-      setDiscardIds([])
-      setStatusMessage('Booster resolved and roster updated.')
+      setStatusMessage(`${awardReview.kind === 'booster' ? 'Booster pack' : 'Starter deck'} review saved.`)
       setErrorMessage('')
+      setAwardReview(null)
       await refreshLeague()
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unable to resolve booster.'
+      const message = error instanceof Error ? error.message : 'Unable to save card choices.'
       setErrorMessage(message)
+    } finally {
+      setAwardSaving(false)
     }
   }
 
@@ -906,7 +1004,14 @@ function App() {
                     <h2>{myTeam.name}</h2>
                     <p>{myTeam.ownerName}</p>
                   </div>
-                  <button type="button" onClick={() => openBoosterPack(myTeam.id)}>Open booster</button>
+                  <button
+                    type="button"
+                    onClick={() => myTeam.pendingBooster.length > 0
+                      ? setAwardReview({ teamId: myTeam.id, kind: 'booster', cards: myTeam.pendingBooster })
+                      : void openBoosterPack(myTeam.id)}
+                  >
+                    {myTeam.pendingBooster.length > 0 ? 'Review booster' : 'Open booster'}
+                  </button>
                 </div>
 
                 {isCommissioner && (
@@ -928,6 +1033,14 @@ function App() {
                   <span>DEF {getRosterCounts(myTeam.cards).DEF}</span>
                 </div>
 
+                <div className="roster-filter-bar">
+                  <div>
+                    <strong>Filter roster</strong>
+                    <span>Applies to starters and bench</span>
+                  </div>
+                  <PositionFilters value={rosterPositionFilter} onChange={setRosterPositionFilter} />
+                </div>
+
                 <div className="lineup-workspace">
                   <div className="lineup-lane starters-lane">
                     <div className="lane-heading">
@@ -940,6 +1053,7 @@ function App() {
                     <div className="player-card-grid">
                       {myTeam.cards
                         .filter((card) => (lineupDrafts[myTeam.id] ?? []).includes(card.id))
+                        .filter((card) => rosterPositionFilter === 'ALL' || card.position === rosterPositionFilter)
                         .map((card) => (
                           <div key={card.id} className="roster-card-action">
                             <PlayerCard card={card} />
@@ -959,8 +1073,11 @@ function App() {
                             </div>
                           </div>
                         ))}
-                      {(lineupDrafts[myTeam.id] ?? []).length === 0 && (
-                        <div className="empty-lane">Choose players from your bench to build this week's lineup.</div>
+                      {myTeam.cards
+                        .filter((card) => (lineupDrafts[myTeam.id] ?? []).includes(card.id))
+                        .filter((card) => rosterPositionFilter === 'ALL' || card.position === rosterPositionFilter)
+                        .length === 0 && (
+                        <div className="empty-lane">{(lineupDrafts[myTeam.id] ?? []).length === 0 ? "Choose players from your bench to build this week's lineup." : 'No starters at this position.'}</div>
                       )}
                     </div>
                   </div>
@@ -977,6 +1094,7 @@ function App() {
                     <div className="player-card-grid">
                       {myTeam.cards
                         .filter((card) => !(lineupDrafts[myTeam.id] ?? []).includes(card.id))
+                        .filter((card) => rosterPositionFilter === 'ALL' || card.position === rosterPositionFilter)
                         .map((card) => (
                           <div key={card.id} className={`roster-card-action ${swapCandidateId === card.id ? 'swap-selected' : ''}`}>
                             <PlayerCard card={card} />
@@ -1004,8 +1122,11 @@ function App() {
                             </div>
                           </div>
                         ))}
-                      {myTeam.cards.length === (lineupDrafts[myTeam.id] ?? []).length && (
-                        <div className="empty-lane">Every rostered player is starting.</div>
+                      {myTeam.cards
+                        .filter((card) => !(lineupDrafts[myTeam.id] ?? []).includes(card.id))
+                        .filter((card) => rosterPositionFilter === 'ALL' || card.position === rosterPositionFilter)
+                        .length === 0 && (
+                        <div className="empty-lane">{myTeam.cards.length === (lineupDrafts[myTeam.id] ?? []).length ? 'Every rostered player is starting.' : 'No bench players at this position.'}</div>
                       )}
                     </div>
                   </div>
@@ -1017,24 +1138,11 @@ function App() {
 
                 {myTeam.pendingBooster.length > 0 && (
                   <div className="booster-box">
-                    <h4>Pending booster</h4>
-                    <div className="booster-cards">
-                      {myTeam.pendingBooster.map((card) => (
-                        <label key={card.id} className="check-row">
-                          <input
-                            type="checkbox"
-                            checked={discardIds.includes(card.id)}
-                            onChange={() => setDiscardIds((current) =>
-                              current.includes(card.id)
-                                ? current.filter((existing) => existing !== card.id)
-                                : [...current, card.id],
-                            )}
-                          />
-                          <span>{card.position} - {card.name} <small className="check-meta">{card.team} · {getCardScore(card)} PWR</small></span>
-                        </label>
-                      ))}
+                    <div>
+                      <h4>Booster waiting for review</h4>
+                      <p>{myTeam.pendingBooster.length} cards need your keep or discard choices.</p>
                     </div>
-                    <button type="button" onClick={() => resolveBooster(myTeam.id)}>Discard {myTeam.pendingBooster.length} cards</button>
+                    <button type="button" onClick={() => setAwardReview({ teamId: myTeam.id, kind: 'booster', cards: myTeam.pendingBooster })}>Review cards</button>
                   </div>
                 )}
               </>
@@ -1297,6 +1405,16 @@ function App() {
           <span>Player catalog syncs when the first team is created.</span>
         )}
       </footer>
+      {awardReview && (
+        <AwardReviewModal
+          key={`${awardReview.kind}-${awardReview.teamId}`}
+          review={awardReview}
+          saving={awardSaving}
+          errorMessage={errorMessage}
+          onClose={() => setAwardReview(null)}
+          onSave={(discardCardIds) => void saveAwardChoices(discardCardIds)}
+        />
+      )}
       {cardPendingDrop && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
           if (event.target === event.currentTarget) {
