@@ -7,6 +7,9 @@ type Card = {
   position: string
   team: string
   rarity: string
+  jerseyNumber?: number
+  rosterStatus?: string
+  headshotUrl?: string
 }
 
 type User = {
@@ -20,6 +23,8 @@ type Team = {
   id: string
   name: string
   ownerName: string
+  ownerUserId?: string
+  isComputer: boolean
   cards: Card[]
   lineup: Card[]
   pendingBooster: Card[]
@@ -37,20 +42,16 @@ type League = {
   updatedAt: string
 }
 
-type LeagueInvite = {
-  id: string
+type InvitePreview = {
   leagueId: string
-  email: string
-  status: 'pending' | 'accepted'
-  league: League
+  leagueName: string
+  commissionerName: string
 }
 
-type LeagueInviteStatus = {
-  id: string
+type InviteLink = {
   leagueId: string
-  email: string
-  status: 'pending' | 'accepted'
-  createdAt: string
+  leagueName: string
+  token: string
 }
 
 type LeagueMember = {
@@ -71,6 +72,17 @@ type TradeOffer = {
   offeredCardIds: string[]
   requestedCardIds: string[]
   status: 'pending' | 'accepted' | 'rejected'
+}
+
+type PlayerDataStatus = {
+  latest: {
+    status: string
+    finished_at: string | null
+  } | null
+  catalog: {
+    count: number
+    last_seen_at: string | null
+  }
 }
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? '/api'
@@ -105,22 +117,76 @@ function getRosterCounts(cards: Card[]) {
   )
 }
 
+function getDropRestriction(cards: Card[], card: Card) {
+  const remaining = cards.filter((candidate) => candidate.id !== card.id)
+  const counts = getRosterCounts(remaining)
+  const minimums: Record<string, number> = { QB: 1, RB: 2, WR: 2, TE: 1, K: 1, DEF: 1 }
+  if (counts[card.position] < minimums[card.position]) {
+    return `Required starter: you need ${minimums[card.position]} ${card.position} card${minimums[card.position] === 1 ? '' : 's'}.`
+  }
+  if (remaining.length < 9) {
+    return 'Required starter: a roster needs at least 9 cards.'
+  }
+  if (counts.RB + counts.WR + counts.TE < 5) {
+    return 'Required starter: RB, WR, and TE cards must cover five skill slots.'
+  }
+  return null
+}
+
+function getCardScore(card: Card) {
+  const baseScores: Record<string, number> = { QB: 24, RB: 18, WR: 18, TE: 16, K: 10, DEF: 12 }
+  const rarityBonus: Record<string, number> = { common: 1, rare: 2, legend: 3 }
+  return (baseScores[card.position] ?? 0) + (rarityBonus[card.rarity] ?? 1)
+}
+
+function getRosterStatusLabel(status?: string) {
+  return ({ ACT: 'Active', IR: 'Injured reserve', PUP: 'PUP', SUS: 'Suspended', CUT: 'Free agent' } as Record<string, string>)[status ?? ''] ?? status ?? 'Active'
+}
+
+function PlayerCard({ card }: { card: Card }) {
+  const initials = card.name.split(' ').map((part) => part[0]).slice(0, 2).join('')
+
+  return (
+    <article className={`player-card rarity-${card.rarity}`} aria-label={`${card.name}, ${card.position}`}>
+      <div className="player-card-visual">
+        <span className="player-position">{card.position}</span>
+        {card.headshotUrl ? (
+          <img src={card.headshotUrl} alt={card.name} loading="lazy" />
+        ) : (
+          <span className="player-fallback">{initials}</span>
+        )}
+        <span className="player-team">{card.team}</span>
+      </div>
+      <div className="player-card-body">
+        <div className="player-card-title">
+          <h5>{card.name}</h5>
+          {card.jerseyNumber !== undefined && <span>#{card.jerseyNumber}</span>}
+        </div>
+        <div className="player-stats">
+          <span><small>Power</small><strong>{getCardScore(card)}</strong></span>
+          <span><small>Rarity</small><strong>{card.rarity}</strong></span>
+          <span><small>Status</small><strong>{getRosterStatusLabel(card.rosterStatus)}</strong></span>
+        </div>
+      </div>
+    </article>
+  )
+}
+
 function App() {
   const [user, setUser] = useState<User | null>(null)
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'account' | 'league' | 'team' | 'season' | 'trades' | 'signin' | 'guide'>('signin')
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login')
   const [authForm, setAuthForm] = useState({ name: '', email: '', password: '' })
   const [league, setLeague] = useState<League | null>(null)
   const [myLeagues, setMyLeagues] = useState<League[]>([])
-  const [pendingInvites, setPendingInvites] = useState<LeagueInvite[]>([])
-  const [availableLeagues, setAvailableLeagues] = useState<League[]>([])
   const [leagueMembers, setLeagueMembers] = useState<LeagueMember[]>([])
-  const [inviteRecords, setInviteRecords] = useState<LeagueInviteStatus[]>([])
   const [leagueTrades, setLeagueTrades] = useState<TradeOffer[]>([])
+  const [inviteLink, setInviteLink] = useState<InviteLink | null>(null)
+  const [invitePreview, setInvitePreview] = useState<InvitePreview | null>(null)
+  const inviteToken = new URLSearchParams(window.location.search).get('invite')?.trim() ?? ''
   const [leagueForm, setLeagueForm] = useState({ name: 'Sunset League', commissionerName: '' })
   const isCommissioner = !!user && leagueMembers.some((member) => member.userId === user.id && member.role === 'commissioner')
-  const [inviteEmail, setInviteEmail] = useState('')
-  const [teamForm, setTeamForm] = useState({ name: 'Blue Thunder', ownerName: '' })
-  const [joinLeagueId, setJoinLeagueId] = useState('')
+  const [teamForm, setTeamForm] = useState({ name: 'Blue Thunder', isComputer: false })
   const [tradeForm, setTradeForm] = useState({
     fromTeamId: '',
     toTeamId: '',
@@ -129,33 +195,26 @@ function App() {
   })
   const [discardIds, setDiscardIds] = useState<string[]>([])
   const [lineupDrafts, setLineupDrafts] = useState<Record<string, string[]>>({})
+  const [swapCandidateId, setSwapCandidateId] = useState<string | null>(null)
+  const [cardPendingDrop, setCardPendingDrop] = useState<{ teamId: string; card: Card } | null>(null)
+  const [lineupSaving, setLineupSaving] = useState(false)
   const [statusMessage, setStatusMessage] = useState('')
   const [errorMessage, setErrorMessage] = useState('')
+  const [playerDataStatus, setPlayerDataStatus] = useState<PlayerDataStatus | null>(null)
 
   const refreshLeague = async () => {
     if (!localStorage.getItem(TOKEN_KEY)) {
-      setAvailableLeagues([])
       setMyLeagues([])
-      setPendingInvites([])
       setLeague(null)
       return
     }
 
     try {
-      const data = await apiRequest<League[]>('/leagues')
-      setAvailableLeagues(data)
-
       const joined = await apiRequest<League[]>('/me/leagues')
-      const invites = await apiRequest<LeagueInvite[]>('/me/invites')
       setMyLeagues(joined)
-      const pending = invites.filter((entry) => entry.status === 'pending')
-      setPendingInvites(pending)
 
       const selected = joined.find((entry) => entry.id === league?.id)
-        ?? pending.find((entry) => entry.leagueId === league?.id)?.league
         ?? joined[0]
-        ?? pending[0]?.league
-        ?? data[0]
         ?? null
       setLeague(selected)
     } catch (error) {
@@ -180,11 +239,15 @@ function App() {
       localStorage.setItem(TOKEN_KEY, response.token)
       setUser(response.user)
       setLeagueForm((current) => ({ ...current, commissionerName: response.user.name }))
-      setTeamForm((current) => ({ ...current, ownerName: response.user.name }))
       setAuthForm({ name: '', email: '', password: '' })
       setStatusMessage(authMode === 'login' ? `Welcome back, ${response.user.name}.` : `Account created for ${response.user.name}.`)
       setErrorMessage('')
-      await refreshLeague()
+      setActiveTab('dashboard')
+      if (inviteToken) {
+        await acceptInvite(inviteToken)
+      } else {
+        await refreshLeague()
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Authentication failed.'
       setErrorMessage(message)
@@ -198,6 +261,7 @@ function App() {
     setLeague(null)
     setStatusMessage('Signed out.')
     setErrorMessage('')
+    setActiveTab('signin')
   }
 
   const createLeague = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -216,6 +280,7 @@ function App() {
         }),
       })
       setLeague(nextLeague)
+      setActiveTab('league')
       setStatusMessage(`League "${nextLeague.name}" created.`)
       setErrorMessage('')
       await refreshLeague()
@@ -225,21 +290,15 @@ function App() {
     }
   }
 
-  const joinLeague = async (leagueIdOverride?: string) => {
-    const targetLeagueId = (leagueIdOverride ?? joinLeagueId).trim()
-
-    if (!user || !targetLeagueId) {
-      setErrorMessage('Select a league and sign in first.')
-      return
-    }
-
+  const acceptInvite = async (token: string) => {
     try {
-      await apiRequest(`/leagues/${targetLeagueId}/join`, {
+      const response = await apiRequest<{ leagueId: string; status: string }>(`/invites/${encodeURIComponent(token)}/join`, {
         method: 'POST',
       })
-      setJoinLeagueId('')
-      setStatusMessage('You joined the league.')
+      setStatusMessage(response.status === 'already-joined' ? 'You are already in this league.' : 'You joined the league.')
       setErrorMessage('')
+      setInvitePreview(null)
+      window.history.replaceState({}, '', window.location.pathname)
       await refreshLeague()
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to join league.'
@@ -247,24 +306,28 @@ function App() {
     }
   }
 
-  const invitePlayer = async () => {
-    if (!league || !inviteEmail.trim()) {
-      setErrorMessage('Provide an email to invite.')
+  const loadInviteLink = async (leagueId: string) => {
+    try {
+      const link = await apiRequest<InviteLink>(`/leagues/${leagueId}/invite-link`)
+      setInviteLink(link)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load invite link.'
+      setErrorMessage(message)
+    }
+  }
+
+  const copyInviteLink = async () => {
+    if (!inviteLink) {
       return
     }
 
     try {
-      await apiRequest(`/leagues/${league.id}/invites`, {
-        method: 'POST',
-        body: JSON.stringify({ email: inviteEmail }),
-      })
-      setInviteEmail('')
-      setStatusMessage(`Invitation sent to ${inviteEmail}.`)
+      const link = `${window.location.origin}${window.location.pathname}?invite=${encodeURIComponent(inviteLink.token)}`
+      await navigator.clipboard.writeText(link)
+      setStatusMessage('Invite link copied to your clipboard.')
       setErrorMessage('')
-      await refreshLeague()
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Invite failed.'
-      setErrorMessage(message)
+    } catch {
+      setErrorMessage('Could not copy the invite link. Allow clipboard access and try again.')
     }
   }
 
@@ -276,14 +339,15 @@ function App() {
     }
 
     try {
+      const isComputer = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('data-computer-team') === 'true' || teamForm.isComputer
       await apiRequest(`/leagues/${league.id}/teams`, {
         method: 'POST',
         body: JSON.stringify({
           ...teamForm,
-          ownerName: teamForm.ownerName || user?.name || 'Owner',
+          isComputer,
         }),
       })
-      setTeamForm({ name: '', ownerName: user?.name ?? '' })
+      setTeamForm({ name: '', isComputer: false })
       setStatusMessage(`Team ${teamForm.name} created.`)
       setErrorMessage('')
       await refreshLeague()
@@ -357,24 +421,35 @@ function App() {
     }
   }
 
-  const saveLineup = async (teamId: string) => {
-    const selected = lineupDrafts[teamId] ?? []
-    if (selected.length === 0) {
-      setErrorMessage('Select at least one card for the weekly lineup.')
-      return
-    }
-
+  const saveLineup = async (teamId: string, selected: string[], status = 'Lineup updated.') => {
+    setLineupSaving(true)
     try {
       await apiRequest(`/teams/${teamId}/lineup`, {
         method: 'POST',
         body: JSON.stringify({ selectedCardIds: selected }),
       })
-      setStatusMessage('Weekly lineup saved.')
+      setStatusMessage(status)
       setErrorMessage('')
       await refreshLeague()
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to save lineup.'
       setErrorMessage(message)
+      await refreshLeague()
+    } finally {
+      setLineupSaving(false)
+    }
+  }
+
+  const dropCard = async (teamId: string, card: Card) => {
+    try {
+      await apiRequest(`/teams/${teamId}/cards/${card.id}`, { method: 'DELETE' })
+      setSwapCandidateId(null)
+      setStatusMessage(`${card.name} was removed from your roster.`)
+      setErrorMessage('')
+      setCardPendingDrop(null)
+      await refreshLeague()
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Unable to drop card.')
     }
   }
 
@@ -411,6 +486,18 @@ function App() {
   }
 
   useEffect(() => {
+    void apiRequest<PlayerDataStatus>('/player-data/status')
+      .then(setPlayerDataStatus)
+      .catch(() => setPlayerDataStatus(null))
+
+    if (inviteToken) {
+      void apiRequest<InvitePreview>(`/invites/${encodeURIComponent(inviteToken)}`)
+        .then(setInvitePreview)
+        .catch((error: unknown) => {
+          setErrorMessage(error instanceof Error ? error.message : 'Unable to load invitation.')
+        })
+    }
+
     const token = localStorage.getItem(TOKEN_KEY)
     if (!token) {
       void refreshLeague()
@@ -422,8 +509,12 @@ function App() {
         const response = await apiRequest<{ user: User }>('/users/me')
         setUser(response.user)
         setLeagueForm((current) => ({ ...current, commissionerName: response.user.name }))
-        setTeamForm((current) => ({ ...current, ownerName: response.user.name }))
-        await refreshLeague()
+        setActiveTab('dashboard')
+        if (inviteToken) {
+          await acceptInvite(inviteToken)
+        } else {
+          await refreshLeague()
+        }
       } catch {
         localStorage.removeItem(TOKEN_KEY)
       }
@@ -436,6 +527,7 @@ function App() {
   )
 
   const selectedTeam = league?.teams.find((team) => team.id === tradeForm.toTeamId) ?? null
+  const myTeam = league?.teams.find((team) => !team.isComputer && team.ownerUserId === user?.id) ?? null
 
   const standings = useMemo(() => {
     if (!league) {
@@ -550,40 +642,12 @@ function App() {
     }
   }
 
-  const loadLeagueInvites = async (leagueId: string) => {
-    try {
-      const records = await apiRequest<LeagueInviteStatus[]>(`/leagues/${leagueId}/invites`)
-      setInviteRecords(records)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unable to load invite records.'
-      setErrorMessage(message)
-    }
-  }
-
   const loadLeagueTrades = async (leagueId: string) => {
     try {
       const trades = await apiRequest<TradeOffer[]>(`/leagues/${leagueId}/trades`)
       setLeagueTrades(trades)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to load trades.'
-      setErrorMessage(message)
-    }
-  }
-
-  const revokeInvite = async (inviteId: string) => {
-    if (!league) {
-      return
-    }
-
-    try {
-      await apiRequest(`/leagues/${league.id}/invites/${inviteId}`, {
-        method: 'DELETE',
-      })
-      setStatusMessage('Invite removed.')
-      setErrorMessage('')
-      await refreshLeague()
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unable to remove invite.'
       setErrorMessage(message)
     }
   }
@@ -609,13 +673,12 @@ function App() {
   useEffect(() => {
     if (!league) {
       setLeagueMembers([])
-      setInviteRecords([])
       setLeagueTrades([])
+      setInviteLink(null)
       return
     }
 
     void loadLeagueMembers(league.id)
-    void loadLeagueInvites(league.id)
     void loadLeagueTrades(league.id)
 
     setLineupDrafts((current) => {
@@ -626,10 +689,20 @@ function App() {
       return next
     })
 
-    if (!tradeForm.fromTeamId && league.teams[0]) {
-      setTradeForm((current) => ({ ...current, fromTeamId: league.teams[0].id }))
+    const ownedTeam = league.teams.find((team) => !team.isComputer && team.ownerUserId === user?.id)
+    if (!tradeForm.fromTeamId && ownedTeam) {
+      setTradeForm((current) => ({ ...current, fromTeamId: ownedTeam.id }))
     }
   }, [league, tradeForm.fromTeamId])
+
+  useEffect(() => {
+    if (!league || !isCommissioner) {
+      setInviteLink(null)
+      return
+    }
+
+    void loadInviteLink(league.id)
+  }, [league, isCommissioner])
 
   return (
     <div className="app-shell">
@@ -647,9 +720,34 @@ function App() {
 
       {errorMessage && <div className="banner error">{errorMessage}</div>}
       {statusMessage && <div className="banner success">{statusMessage}</div>}
+      {invitePreview && (
+        <div className="invite-banner">
+          <div>
+            <span className="eyebrow">League invitation</span>
+            <strong>You're invited to {invitePreview.leagueName}</strong>
+            <p>Hosted by {invitePreview.commissionerName}</p>
+          </div>
+          {user ? (
+            <button type="button" onClick={() => void acceptInvite(inviteToken)}>Join league</button>
+          ) : (
+            <span>Sign in or create an account to join.</span>
+          )}
+        </div>
+      )}
 
       {user ? (
-        <main className="dashboard">
+        <>
+          <nav className="tab-menu" aria-label="Dashboard sections">
+            <button type="button" className={activeTab === 'dashboard' ? 'tab-button active' : 'tab-button'} aria-current={activeTab === 'dashboard' ? 'page' : undefined} onClick={() => setActiveTab('dashboard')}>Dashboard</button>
+            <button type="button" className={activeTab === 'league' ? 'tab-button active' : 'tab-button'} aria-current={activeTab === 'league' ? 'page' : undefined} onClick={() => setActiveTab('league')} disabled={!league}>League</button>
+            <button type="button" className={activeTab === 'team' ? 'tab-button active' : 'tab-button'} aria-current={activeTab === 'team' ? 'page' : undefined} onClick={() => setActiveTab('team')} disabled={!league}>Team</button>
+            <button type="button" className={activeTab === 'season' ? 'tab-button active' : 'tab-button'} aria-current={activeTab === 'season' ? 'page' : undefined} onClick={() => setActiveTab('season')} disabled={!league}>Season</button>
+            <button type="button" className={activeTab === 'trades' ? 'tab-button active' : 'tab-button'} aria-current={activeTab === 'trades' ? 'page' : undefined} onClick={() => setActiveTab('trades')} disabled={!league}>Trades</button>
+            <button type="button" className={activeTab === 'account' ? 'tab-button active' : 'tab-button'} aria-current={activeTab === 'account' ? 'page' : undefined} onClick={() => setActiveTab('account')}>Account</button>
+          </nav>
+
+          <main className="dashboard">
+          {activeTab === 'account' && (
           <section className="panel">
             <h2>Account</h2>
             <div className="stacked-form">
@@ -658,35 +756,27 @@ function App() {
               <button type="button" onClick={logout}>Log out</button>
             </div>
           </section>
+          )}
 
-          <section className="panel">
+          {activeTab === 'dashboard' && (
+            <>
+          <section className="panel dashboard-panel">
             <h2>My leagues</h2>
             <div className="stacked-form">
-              <label>
-                Join league ID
-                <input value={joinLeagueId} onChange={(event) => setJoinLeagueId(event.target.value)} placeholder="league id" />
-              </label>
-              <button type="button" onClick={() => void joinLeague()}>Join with invite</button>
-
-              {pendingInvites.length > 0 && (
-                <div>
-                  <h3>Pending invites</h3>
-                  <ul className="compact-list">
-                    {pendingInvites.map((entry) => (
-                      <li key={entry.id}>
-                        <button type="button" className="ghost-button" onClick={() => void joinLeague(entry.leagueId)}>{entry.league.name}</button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
               {myLeagues.length > 0 ? (
                 <div>
                   <h3>Joined leagues</h3>
-                  <ul className="compact-list">
+                  <ul className="compact-list league-list">
                     {myLeagues.map((entry) => (
-                      <li key={entry.id}><button type="button" className="ghost-button" onClick={() => setLeague(entry)}>{entry.name}</button></li>
+                      <li key={entry.id}>
+                        <button type="button" className="ghost-button league-choice" onClick={() => {
+                          setLeague(entry)
+                          setActiveTab('league')
+                        }}>
+                          <span>{entry.name}</span>
+                          <small>{entry.teams.length} teams</small>
+                        </button>
+                      </li>
                     ))}
                   </ul>
                 </div>
@@ -696,22 +786,7 @@ function App() {
             </div>
           </section>
 
-          <section className="panel">
-            <h2>Available leagues</h2>
-            {availableLeagues.length > 0 ? (
-              <ul className="compact-list">
-                {availableLeagues.map((entry) => (
-                  <li key={entry.id}>
-                    <button type="button" className="ghost-button" onClick={() => setLeague(entry)}>{entry.name}</button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p>No leagues available yet.</p>
-            )}
-          </section>
-
-          <section className="panel">
+          <section className="panel dashboard-panel">
             <h2>Create a league</h2>
             <form onSubmit={createLeague} className="stacked-form">
               <label>
@@ -725,7 +800,11 @@ function App() {
               <button type="submit">Create league</button>
             </form>
           </section>
+            </>
+          )}
 
+          {activeTab === 'league' && (
+            <>
           <section className="panel">
             <h2>League details</h2>
             {league ? (
@@ -754,142 +833,217 @@ function App() {
           <section className="panel">
             <h2>Invite players</h2>
             <div className="stacked-form">
-              <label>
-                Email
-                <input value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} placeholder="player@example.com" disabled={!league || !isCommissioner} />
-              </label>
-              <button type="button" onClick={invitePlayer} disabled={!league || !isCommissioner}>Send invite</button>
-              {!isCommissioner && league && <p>Only the commissioner can send invites.</p>}
-              {league && (inviteRecords.length > 0 || league.invites.length > 0) && (
-                <ul className="invite-list">
-                  {(inviteRecords.length > 0 ? inviteRecords : league.invites.map((invite) => ({
-                    id: invite,
-                    leagueId: league.id,
-                    email: invite,
-                    status: 'pending' as const,
-                    createdAt: new Date().toISOString(),
-                  }))).map((invite) => (
-                    <li key={invite.id} className="invite-row">
-                      <div className="invite-main">
-                        <strong>{invite.email}</strong>
-                        <span className="status-badge">{invite.status}</span>
-                      </div>
-                      {isCommissioner && invite.id !== invite.email && (
-                        <button type="button" className="secondary-button" onClick={() => void revokeInvite(invite.id)}>Remove</button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
+              {isCommissioner && inviteLink ? (
+                <>
+                  <p>Share this unique link with anyone you want to join <strong>{inviteLink.leagueName}</strong>.</p>
+                  <input
+                    className="invite-link-input"
+                    value={`${window.location.origin}${window.location.pathname}?invite=${encodeURIComponent(inviteLink.token)}`}
+                    readOnly
+                    aria-label="League invite link"
+                  />
+                  <button type="button" onClick={() => void copyInviteLink()}>Copy invite link</button>
+                </>
+              ) : league ? (
+                <p>Only the commissioner can create and share invite links.</p>
+              ) : (
+                <p>Create or select a league to get its invite link.</p>
               )}
             </div>
           </section>
-
           <section className="panel wide-panel">
-            <h2>Manage teams</h2>
-            {league ? (
-              <form onSubmit={createTeam} className="stacked-form inline-form">
-                <label>
-                  Team name
-                  <input value={teamForm.name} onChange={(event) => setTeamForm({ ...teamForm, name: event.target.value })} />
-                </label>
-                <label>
-                  Owner name
-                  <input value={teamForm.ownerName || user.name} onChange={(event) => setTeamForm({ ...teamForm, ownerName: event.target.value })} />
-                </label>
-                <button type="submit">Add team</button>
-              </form>
-            ) : (
-              <p>Create or join a league to add teams.</p>
-            )}
-
+            <h2>{league ? `Teams in ${league.name}` : 'League teams'}</h2>
             {league?.teams.length ? (
-              <div className="teams-grid">
-                {league.teams.map((team) => {
-                  const counts = getRosterCounts(team.cards)
-                  return (
-                    <article key={team.id} className="team-card">
-                      <div className="team-header">
-                        <div>
-                          <h3>{team.name}</h3>
-                          <p>{team.ownerName}</p>
-                        </div>
-                        <button type="button" onClick={() => openBoosterPack(team.id)}>Open booster</button>
-                      </div>
-
-                      <div className="counts-grid">
-                        <span>QB {counts.QB}</span>
-                        <span>RB {counts.RB}</span>
-                        <span>WR {counts.WR}</span>
-                        <span>TE {counts.TE}</span>
-                        <span>K {counts.K}</span>
-                        <span>DEF {counts.DEF}</span>
-                      </div>
-
-                      <div className="roster-list">
-                        {team.cards.map((card) => (
-                          <span key={card.id} className="token"><strong>{card.position}</strong> {card.name}</span>
-                        ))}
-                      </div>
-
-                      <div className="lineup-box">
-                        <h4>Weekly lineup</h4>
-                        <p>{team.lineup.length} / 7 cards selected</p>
-                        <div className="lineup-cards">
-                          {team.cards.map((card) => (
-                            <label key={card.id} className="check-row">
-                              <input
-                                type="checkbox"
-                                checked={(lineupDrafts[team.id] ?? []).includes(card.id)}
-                                onChange={() => {
-                                  setLineupDrafts((current) => {
-                                    const selected = current[team.id] ?? []
-                                    const next = selected.includes(card.id)
-                                      ? selected.filter((existing) => existing !== card.id)
-                                      : [...selected, card.id]
-                                    return { ...current, [team.id]: next }
-                                  })
-                                }}
-                              />
-                              <span>{card.position} - {card.name}</span>
-                            </label>
-                          ))}
-                        </div>
-                        <button type="button" onClick={() => void saveLineup(team.id)}>Save lineup</button>
-                      </div>
-
-                      {team.pendingBooster.length > 0 && (
-                        <div className="booster-box">
-                          <h4>Pending booster</h4>
-                          <div className="booster-cards">
-                            {team.pendingBooster.map((card) => (
-                              <label key={card.id} className="check-row">
-                                <input
-                                  type="checkbox"
-                                  checked={discardIds.includes(card.id)}
-                                  onChange={() => {
-                                    setDiscardIds((current) =>
-                                      current.includes(card.id)
-                                        ? current.filter((existing) => existing !== card.id)
-                                        : [...current, card.id],
-                                    )
-                                  }}
-                                />
-                                <span>{card.position} - {card.name}</span>
-                              </label>
-                            ))}
-                          </div>
-                          <button type="button" onClick={() => resolveBooster(team.id)}>
-                            Discard {team.pendingBooster.length} cards
-                          </button>
-                        </div>
-                      )}
-                    </article>
-                  )
-                })}
+              <div className="league-teams-list">
+                {league.teams.map((team) => (
+                  <button
+                    key={team.id}
+                    type="button"
+                    className="league-team-row ghost-button"
+                    onClick={() => team.ownerUserId === user.id && setActiveTab('team')}
+                    disabled={team.ownerUserId !== user.id}
+                  >
+                    <span>
+                      <strong>{team.name}</strong>
+                      <small>{team.isComputer ? 'Automated computer team' : team.ownerName}</small>
+                    </span>
+                    <span className="status-badge">{team.isComputer ? 'Computer' : team.ownerUserId === user.id ? 'Your team' : 'Human'}</span>
+                  </button>
+                ))}
               </div>
-            ) : null}
+            ) : (
+              <p>No teams yet. Open the Team tab to create yours.</p>
+            )}
           </section>
+            </>
+          )}
 
+          {activeTab === 'team' && (
+          <section className="panel wide-panel">
+            {!myTeam ? (
+              <div className="team-setup">
+                <h2>{teamForm.isComputer ? 'Add a computer team' : 'Create your team'}</h2>
+                <form onSubmit={createTeam} className="stacked-form team-create-form">
+                  <label>
+                    Team name
+                    <input value={teamForm.name} onChange={(event) => setTeamForm({ ...teamForm, name: event.target.value })} />
+                  </label>
+                  {isCommissioner && (
+                    <label className="computer-toggle">
+                      <input type="checkbox" checked={teamForm.isComputer} onChange={(event) => setTeamForm({ ...teamForm, isComputer: event.target.checked })} />
+                      <span>Computer team</span>
+                    </label>
+                  )}
+                  <p className="form-help">{teamForm.isComputer ? 'Computer teams manage their own lineup automatically.' : `This team will belong to ${user.name}.`}</p>
+                  <button type="submit">{teamForm.isComputer ? 'Add computer team' : 'Create my team'}</button>
+                </form>
+              </div>
+            ) : (
+              <>
+                <div className="team-header team-page-header">
+                  <div>
+                    <p className="eyebrow">Your team</p>
+                    <h2>{myTeam.name}</h2>
+                    <p>{myTeam.ownerName}</p>
+                  </div>
+                  <button type="button" onClick={() => openBoosterPack(myTeam.id)}>Open booster</button>
+                </div>
+
+                {isCommissioner && (
+                  <form onSubmit={createTeam} className="computer-team-form">
+                    <label>
+                      Computer team name
+                      <input value={teamForm.isComputer ? teamForm.name : ''} onChange={(event) => setTeamForm({ name: event.target.value, isComputer: true })} placeholder="Gridiron CPU" />
+                    </label>
+                    <button type="submit" data-computer-team="true">Add computer team</button>
+                  </form>
+                )}
+
+                <div className="counts-grid">
+                  <span>QB {getRosterCounts(myTeam.cards).QB}</span>
+                  <span>RB {getRosterCounts(myTeam.cards).RB}</span>
+                  <span>WR {getRosterCounts(myTeam.cards).WR}</span>
+                  <span>TE {getRosterCounts(myTeam.cards).TE}</span>
+                  <span>K {getRosterCounts(myTeam.cards).K}</span>
+                  <span>DEF {getRosterCounts(myTeam.cards).DEF}</span>
+                </div>
+
+                <div className="lineup-workspace">
+                  <div className="lineup-lane starters-lane">
+                    <div className="lane-heading">
+                      <div>
+                        <p className="eyebrow">This week</p>
+                        <h3>Starters</h3>
+                      </div>
+                      <span>{(lineupDrafts[myTeam.id] ?? []).length} / 7</span>
+                    </div>
+                    <div className="player-card-grid">
+                      {myTeam.cards
+                        .filter((card) => (lineupDrafts[myTeam.id] ?? []).includes(card.id))
+                        .map((card) => (
+                          <div key={card.id} className="roster-card-action">
+                            <PlayerCard card={card} />
+                            <div className="roster-actions">
+                              <button type="button" className="secondary-button" onClick={() => {
+                                if (swapCandidateId) {
+                                  const next = (lineupDrafts[myTeam.id] ?? []).map((id) => id === card.id ? swapCandidateId : id)
+                                  setLineupDrafts((current) => ({ ...current, [myTeam.id]: next }))
+                                  setSwapCandidateId(null)
+                                  void saveLineup(myTeam.id, next, 'Starter and bench players swapped.')
+                                } else {
+                                  const next = (lineupDrafts[myTeam.id] ?? []).filter((id) => id !== card.id)
+                                  setLineupDrafts((current) => ({ ...current, [myTeam.id]: next }))
+                                  void saveLineup(myTeam.id, next, `${card.name} moved to the bench.`)
+                                }
+                              }} disabled={lineupSaving}>{swapCandidateId ? 'Swap out' : 'Move to bench'}</button>
+                            </div>
+                          </div>
+                        ))}
+                      {(lineupDrafts[myTeam.id] ?? []).length === 0 && (
+                        <div className="empty-lane">Choose players from your bench to build this week's lineup.</div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="lineup-lane bench-lane">
+                    <div className="lane-heading">
+                      <div>
+                        <p className="eyebrow">Available</p>
+                        <h3>Bench</h3>
+                      </div>
+                      <span>{myTeam.cards.length - (lineupDrafts[myTeam.id] ?? []).length} cards</span>
+                    </div>
+                    {swapCandidateId && <p className="swap-hint">Select “Swap out” on a starter to complete the swap.</p>}
+                    <div className="player-card-grid">
+                      {myTeam.cards
+                        .filter((card) => !(lineupDrafts[myTeam.id] ?? []).includes(card.id))
+                        .map((card) => (
+                          <div key={card.id} className={`roster-card-action ${swapCandidateId === card.id ? 'swap-selected' : ''}`}>
+                            <PlayerCard card={card} />
+                            <div className="roster-actions">
+                              <button type="button" onClick={() => {
+                                const starters = lineupDrafts[myTeam.id] ?? []
+                                if (starters.length < 7) {
+                                  const next = [...starters, card.id]
+                                  setLineupDrafts((current) => ({ ...current, [myTeam.id]: next }))
+                                  void saveLineup(myTeam.id, next, `${card.name} added to the starting lineup.`)
+                                } else {
+                                  setSwapCandidateId(card.id)
+                                  setStatusMessage(`Choose a starter to swap with ${card.name}.`)
+                                }
+                              }} disabled={swapCandidateId === card.id || lineupSaving}>Start</button>
+                              <button
+                                type="button"
+                                className="danger-button"
+                                onClick={() => setCardPendingDrop({ teamId: myTeam.id, card })}
+                                disabled={lineupSaving || !!getDropRestriction(myTeam.cards, card)}
+                                title={getDropRestriction(myTeam.cards, card) ?? `Drop ${card.name}`}
+                              >
+                                {getDropRestriction(myTeam.cards, card) ? 'Required' : 'Drop'}
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      {myTeam.cards.length === (lineupDrafts[myTeam.id] ?? []).length && (
+                        <div className="empty-lane">Every rostered player is starting.</div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="autosave-note">
+                  <span className={lineupSaving ? 'saving-dot active' : 'saving-dot'} />
+                  {lineupSaving ? 'Saving lineup…' : 'Lineup changes save automatically.'}
+                </div>
+
+                {myTeam.pendingBooster.length > 0 && (
+                  <div className="booster-box">
+                    <h4>Pending booster</h4>
+                    <div className="booster-cards">
+                      {myTeam.pendingBooster.map((card) => (
+                        <label key={card.id} className="check-row">
+                          <input
+                            type="checkbox"
+                            checked={discardIds.includes(card.id)}
+                            onChange={() => setDiscardIds((current) =>
+                              current.includes(card.id)
+                                ? current.filter((existing) => existing !== card.id)
+                                : [...current, card.id],
+                            )}
+                          />
+                          <span>{card.position} - {card.name} <small className="check-meta">{card.team} · {getCardScore(card)} PWR</small></span>
+                        </label>
+                      ))}
+                    </div>
+                    <button type="button" onClick={() => resolveBooster(myTeam.id)}>Discard {myTeam.pendingBooster.length} cards</button>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+          )}
+
+          {activeTab === 'season' && (
+            <>
           <section className="panel">
             <h2>Schedule</h2>
             {league?.schedule.length ? (
@@ -951,7 +1105,10 @@ function App() {
               <p>Resolve matchups to populate the league standings.</p>
             )}
           </section>
+            </>
+          )}
 
+          {activeTab === 'trades' && (
           <section className="panel">
             <h2>Trade board</h2>
             {league ? (
@@ -961,7 +1118,7 @@ function App() {
                     From team
                     <select value={tradeForm.fromTeamId} onChange={(event) => setTradeForm({ ...tradeForm, fromTeamId: event.target.value })}>
                       <option value="">Select</option>
-                      {league.teams.map((team) => (
+                      {league.teams.filter((team) => !team.isComputer && team.ownerUserId === user.id).map((team) => (
                         <option key={team.id} value={team.id}>{team.name}</option>
                       ))}
                     </select>
@@ -971,7 +1128,7 @@ function App() {
                     <select value={tradeForm.toTeamId} onChange={(event) => setTradeForm({ ...tradeForm, toTeamId: event.target.value })}>
                       <option value="">Select</option>
                       {league.teams
-                        .filter((team) => team.id !== tradeForm.fromTeamId)
+                        .filter((team) => !team.isComputer && team.id !== tradeForm.fromTeamId)
                         .map((team) => (
                           <option key={team.id} value={team.id}>{team.name}</option>
                         ))}
@@ -1046,7 +1203,7 @@ function App() {
                           </div>
                           <p>{fromCards.map((card) => `${card.position} ${card.name}`).join(', ') || 'No cards selected'}</p>
                           <p>for {toCards.map((card) => `${card.position} ${card.name}`).join(', ') || 'No cards selected'}</p>
-                          {trade.status === 'pending' && (
+                          {trade.status === 'pending' && toTeam?.ownerUserId === user.id && (
                             <div className="match-actions">
                               <button type="button" onClick={() => void respondToTrade(trade.id, 'accepted')}>Accept</button>
                               <button type="button" className="secondary-button" onClick={() => void respondToTrade(trade.id, 'rejected')}>Reject</button>
@@ -1062,9 +1219,18 @@ function App() {
               <p>Create or join a league to offer trades.</p>
             )}
           </section>
-        </main>
+          )}
+          </main>
+        </>
       ) : (
-        <main className="dashboard">
+        <>
+          <nav className="tab-menu" aria-label="Welcome sections">
+            <button type="button" className={activeTab === 'signin' ? 'tab-button active' : 'tab-button'} aria-current={activeTab === 'signin' ? 'page' : undefined} onClick={() => setActiveTab('signin')}>Sign in</button>
+            <button type="button" className={activeTab === 'guide' ? 'tab-button active' : 'tab-button'} aria-current={activeTab === 'guide' ? 'page' : undefined} onClick={() => setActiveTab('guide')}>How to play</button>
+          </nav>
+
+          <main className="dashboard guest-dashboard">
+          {activeTab === 'signin' && (
           <section className="panel">
             <h2>Account</h2>
             <form onSubmit={handleAuthSubmit} className="stacked-form">
@@ -1088,7 +1254,76 @@ function App() {
               </button>
             </form>
           </section>
-        </main>
+          )}
+
+          {activeTab === 'guide' && (
+            <section className="panel wide-panel guide-panel">
+              <div className="guide-intro">
+                <p className="eyebrow">Build your roster. Win your league.</p>
+                <h2>Play football fantasy with a card collection</h2>
+                <p>Create a league with friends, draft a starting roster, and compete in weekly head-to-head matchups using lineup cards.</p>
+              </div>
+              <div className="guide-grid">
+                <article className="guide-card">
+                  <span className="guide-number">01</span>
+                  <h3>Create or join a league</h3>
+                  <p>Start your own league or enter with an invitation from a commissioner.</p>
+                </article>
+                <article className="guide-card">
+                  <span className="guide-number">02</span>
+                  <h3>Build a team</h3>
+                  <p>Collect player cards, open boosters, set a seven-card lineup, and trade with rivals.</p>
+                </article>
+                <article className="guide-card">
+                  <span className="guide-number">03</span>
+                  <h3>Chase the championship</h3>
+                  <p>Follow the weekly schedule, resolve matchups, climb the standings, and win the playoffs.</p>
+                </article>
+              </div>
+              <button type="button" className="guide-action" onClick={() => setActiveTab('signin')}>Get started</button>
+            </section>
+          )}
+          </main>
+        </>
+      )}
+      <footer className="player-data-footer">
+        <span>Player identity and roster data from nflverse, licensed CC BY 4.0.</span>
+        {playerDataStatus?.catalog.count ? (
+          <span>
+            {playerDataStatus.catalog.count.toLocaleString()} eligible players · Last sync{' '}
+            {new Date(playerDataStatus.catalog.last_seen_at ?? '').toLocaleDateString()}
+          </span>
+        ) : (
+          <span>Player catalog syncs when the first team is created.</span>
+        )}
+      </footer>
+      {cardPendingDrop && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) {
+            setCardPendingDrop(null)
+          }
+        }}>
+          <section className="confirmation-modal" role="dialog" aria-modal="true" aria-labelledby="drop-card-title">
+            <span className="modal-icon" aria-hidden="true">!</span>
+            <h2 id="drop-card-title">Drop {cardPendingDrop.card.name}?</h2>
+            <p>This removes the card from your roster and any current lineup. This action cannot be undone.</p>
+            <div className="confirmation-card">
+              {cardPendingDrop.card.headshotUrl ? (
+                <img src={cardPendingDrop.card.headshotUrl} alt="" />
+              ) : (
+                <span>{cardPendingDrop.card.position}</span>
+              )}
+              <div>
+                <strong>{cardPendingDrop.card.name}</strong>
+                <small>{cardPendingDrop.card.position} · {cardPendingDrop.card.team} · {getCardScore(cardPendingDrop.card)} PWR</small>
+              </div>
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="secondary-button" onClick={() => setCardPendingDrop(null)}>Keep card</button>
+              <button type="button" className="danger-button" onClick={() => void dropCard(cardPendingDrop.teamId, cardPendingDrop.card)}>Drop card</button>
+            </div>
+          </section>
+        </div>
       )}
     </div>
   )

@@ -4,6 +4,7 @@ import {
   calculateLineupScore,
   computeStandings,
   generateBoosterPack,
+  getDropRestriction,
   generatePlayoffRound,
   generateSchedule,
   generateStarterDeck,
@@ -13,10 +14,17 @@ import {
   type Team,
   type TradeOffer,
 } from './lib/domain';
+import {
+  ensurePlayerCatalog,
+  getEligiblePlayers,
+  getPlayerSyncStatus,
+  syncNflversePlayers,
+} from './lib/playerCatalog';
 
 type Bindings = {
   DB: D1Database;
   AUTH_SECRET?: string;
+  NFLVERSE_SEASON?: string;
 };
 
 type User = {
@@ -190,6 +198,8 @@ async function ensureDatabase(db: D1Database | undefined) {
       league_id TEXT NOT NULL,
       name TEXT NOT NULL,
       owner_name TEXT NOT NULL,
+      owner_user_id TEXT,
+      is_computer INTEGER NOT NULL DEFAULT 0,
       roster_json TEXT NOT NULL,
       lineup_json TEXT NOT NULL DEFAULT '[]',
       pending_booster_json TEXT,
@@ -238,6 +248,15 @@ async function ensureDatabase(db: D1Database | undefined) {
   if (!hasLineupColumn) {
     await db.prepare('ALTER TABLE teams ADD COLUMN lineup_json TEXT NOT NULL DEFAULT "[]"').run();
   }
+  const hasOwnerColumn = (teamInfo.results ?? []).some((column) => column.name === 'owner_user_id');
+  if (!hasOwnerColumn) {
+    await db.prepare('ALTER TABLE teams ADD COLUMN owner_user_id TEXT').run();
+  }
+  const hasComputerColumn = (teamInfo.results ?? []).some((column) => column.name === 'is_computer');
+  if (!hasComputerColumn) {
+    await db.prepare('ALTER TABLE teams ADD COLUMN is_computer INTEGER NOT NULL DEFAULT 0').run();
+  }
+  await db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_teams_one_per_user ON teams(league_id, owner_user_id) WHERE owner_user_id IS NOT NULL').run();
 
   const leagueInfo = await db.prepare('PRAGMA table_info(leagues)').all<any>();
   const hasSettingsColumn = (leagueInfo.results ?? []).some((column) => column.name === 'settings_json');
@@ -283,6 +302,8 @@ async function serializeLeagueRow(db: D1Database, row: any): Promise<League> {
     leagueId: teamRow.league_id,
     name: teamRow.name,
     ownerName: teamRow.owner_name,
+    ownerUserId: teamRow.owner_user_id ?? undefined,
+    isComputer: teamRow.is_computer === 1,
     cards: JSON.parse(teamRow.roster_json ?? '[]'),
     lineup: JSON.parse(teamRow.lineup_json ?? '[]'),
     pendingBooster: JSON.parse(teamRow.pending_booster_json ?? '[]'),
@@ -320,6 +341,8 @@ async function ensureLeague(db: D1Database, leagueId: string): Promise<League> {
 }
 
 async function saveLeague(db: D1Database, league: League) {
+  const existing = await db.prepare('SELECT settings_json FROM leagues WHERE id = ?').bind(league.id).first<{ settings_json: string }>();
+  const existingSettings = JSON.parse(existing?.settings_json ?? '{}');
   await db.prepare(
     'UPDATE leagues SET name = ?, commissioner_name = ?, invites_json = ?, schedule_json = ?, settings_json = ?, updated_at = ? WHERE id = ?',
   )
@@ -328,26 +351,60 @@ async function saveLeague(db: D1Database, league: League) {
       league.commissionerName,
       JSON.stringify(league.invites),
       JSON.stringify(league.schedule),
-      JSON.stringify({ currentWeek: league.currentWeek ?? 1, seasonStatus: league.seasonStatus ?? 'setup' }),
+      JSON.stringify({ ...existingSettings, currentWeek: league.currentWeek ?? 1, seasonStatus: league.seasonStatus ?? 'setup' }),
       league.updatedAt,
       league.id,
     )
     .run();
 }
 
+function createInviteToken() {
+  return `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll('-', '');
+}
+
+async function ensureInviteToken(db: D1Database, leagueId: string) {
+  const row = await db.prepare('SELECT settings_json FROM leagues WHERE id = ?').bind(leagueId).first<{ settings_json: string }>();
+  if (!row) {
+    throw new HttpError(404, 'League not found');
+  }
+
+  const settings = JSON.parse(row.settings_json ?? '{}');
+  if (typeof settings.inviteToken === 'string' && settings.inviteToken.length >= 32) {
+    return settings.inviteToken as string;
+  }
+
+  const inviteToken = createInviteToken();
+  await db.prepare('UPDATE leagues SET settings_json = ? WHERE id = ?')
+    .bind(JSON.stringify({ ...settings, inviteToken }), leagueId)
+    .run();
+  return inviteToken;
+}
+
 async function saveTeam(db: D1Database, leagueId: string, team: Team) {
   await db.prepare(
-    `INSERT INTO teams (id, league_id, name, owner_name, roster_json, lineup_json, pending_booster_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO teams (id, league_id, name, owner_name, owner_user_id, is_computer, roster_json, lineup_json, pending_booster_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        name = excluded.name,
        owner_name = excluded.owner_name,
+       owner_user_id = excluded.owner_user_id,
+       is_computer = excluded.is_computer,
        roster_json = excluded.roster_json,
        lineup_json = excluded.lineup_json,
        pending_booster_json = excluded.pending_booster_json`,
   )
-    .bind(team.id, leagueId, team.name, team.ownerName, JSON.stringify(team.cards), JSON.stringify(team.lineup ?? []), JSON.stringify(team.pendingBooster ?? []))
+    .bind(team.id, leagueId, team.name, team.ownerName, team.ownerUserId ?? null, team.isComputer ? 1 : 0, JSON.stringify(team.cards), JSON.stringify(team.lineup ?? []), JSON.stringify(team.pendingBooster ?? []))
     .run();
+}
+
+function setComputerLineup(team: Team) {
+  if (!team.isComputer) {
+    return;
+  }
+
+  team.lineup = [...team.cards]
+    .sort((left, right) => calculateLineupScore([right]) - calculateLineupScore([left]))
+    .slice(0, 7);
 }
 
 async function ensureTeam(league: League, teamId: string) {
@@ -357,6 +414,16 @@ async function ensureTeam(league: League, teamId: string) {
   }
 
   return team;
+}
+
+function ensureTeamOwner(team: Team, userId: string) {
+  if (team.isComputer) {
+    throw new HttpError(403, 'Computer teams are automated and cannot be controlled by users');
+  }
+
+  if (team.ownerUserId !== userId) {
+    throw new HttpError(403, 'You can only manage your own team');
+  }
 }
 
 async function requireUser(c: any): Promise<User> {
@@ -399,6 +466,7 @@ async function ensureLeagueCommissioner(db: D1Database, userId: string, leagueId
 app.use('*', async (c, next) => {
   try {
     await ensureDatabase(c.env.DB);
+    await ensurePlayerCatalog(c.env.DB);
     await next();
   } catch (error) {
     if (error instanceof HttpError) {
@@ -412,6 +480,22 @@ app.use('*', async (c, next) => {
 });
 
 app.get('/api/health', (c) => c.json({ ok: true, app: 'football-card-fantasy' }));
+
+app.get('/api/player-data/status', async (c) => {
+  return c.json(await getPlayerSyncStatus(c.env.DB));
+});
+
+app.post('/api/player-data/sync', async (c) => {
+  const user = await requireUser(c);
+  const commissioner = await c.env.DB.prepare(
+    `SELECT id FROM league_members WHERE user_id = ? AND role = 'commissioner' LIMIT 1`,
+  ).bind(user.id).first();
+  if (!commissioner) {
+    return c.json({ error: 'Only a league commissioner can trigger a player sync.' }, 403);
+  }
+
+  return c.json(await syncNflversePlayers(c.env));
+});
 
 app.get('/api/leagues', async (c) => {
   const user = await requireUser(c);
@@ -649,7 +733,7 @@ app.post('/api/leagues', async (c) => {
     await c.env.DB.prepare(
       'INSERT INTO leagues (id, name, commissioner_name, invites_json, schedule_json, settings_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     )
-      .bind(league.id, league.name, league.commissionerName, JSON.stringify([]), JSON.stringify([]), JSON.stringify({ currentWeek: league.currentWeek, seasonStatus: league.seasonStatus }), league.updatedAt)
+      .bind(league.id, league.name, league.commissionerName, JSON.stringify([]), JSON.stringify([]), JSON.stringify({ currentWeek: league.currentWeek, seasonStatus: league.seasonStatus, inviteToken: createInviteToken() }), league.updatedAt)
       .run();
 
     await c.env.DB.prepare(
@@ -694,6 +778,59 @@ app.post('/api/leagues/:leagueId/join', async (c) => {
   return c.json({ joined: true, leagueId: league.id, status: 'accepted' });
 });
 
+app.get('/api/leagues/:leagueId/invite-link', async (c) => {
+  const user = await requireUser(c);
+  const league = await ensureLeague(c.env.DB, c.req.param('leagueId'));
+  await ensureLeagueCommissioner(c.env.DB, user.id, league.id);
+  const token = await ensureInviteToken(c.env.DB, league.id);
+
+  return c.json({ leagueId: league.id, leagueName: league.name, token });
+});
+
+app.get('/api/invites/:token', async (c) => {
+  const token = c.req.param('token');
+  const rows = await c.env.DB.prepare('SELECT id, name, commissioner_name, settings_json FROM leagues').all<any>();
+  const row = (rows.results ?? []).find((candidate) => {
+    const settings = JSON.parse(candidate.settings_json ?? '{}');
+    return settings.inviteToken === token;
+  });
+
+  if (!row) {
+    return c.json({ error: 'This invite link is invalid or no longer available.' }, 404);
+  }
+
+  return c.json({
+    leagueId: row.id,
+    leagueName: row.name,
+    commissionerName: row.commissioner_name,
+  });
+});
+
+app.post('/api/invites/:token/join', async (c) => {
+  const user = await requireUser(c);
+  const token = c.req.param('token');
+  const rows = await c.env.DB.prepare('SELECT id, settings_json FROM leagues').all<any>();
+  const row = (rows.results ?? []).find((candidate) => {
+    const settings = JSON.parse(candidate.settings_json ?? '{}');
+    return settings.inviteToken === token;
+  });
+
+  if (!row) {
+    return c.json({ error: 'This invite link is invalid or no longer available.' }, 404);
+  }
+
+  const existing = await c.env.DB.prepare('SELECT id FROM league_members WHERE league_id = ? AND user_id = ?').bind(row.id, user.id).first<any>();
+  if (!existing) {
+    await c.env.DB.prepare(
+      'INSERT INTO league_members (id, league_id, user_id, role, joined_at) VALUES (?, ?, ?, ?, ?)',
+    )
+      .bind(crypto.randomUUID(), row.id, user.id, 'member', new Date().toISOString())
+      .run();
+  }
+
+  return c.json({ joined: true, leagueId: row.id, status: existing ? 'already-joined' : 'accepted' });
+});
+
 app.post('/api/leagues/:leagueId/invites', async (c) => {
   try {
     const user = await requireUser(c);
@@ -734,9 +871,10 @@ app.post('/api/leagues/:leagueId/teams', async (c) => {
   const league = await ensureLeague(c.env.DB, c.req.param('leagueId'));
   await ensureUserLeagueMembership(c.env.DB, user.id, league.id);
 
-  const payload = await c.req.json<{ name: string; ownerName: string }>();
+  const payload = await c.req.json<{ name: string; ownerName?: string; isComputer?: boolean }>();
   const name = payload?.name?.trim();
-  const ownerName = payload?.ownerName?.trim() || user.name;
+  const isComputer = payload?.isComputer === true;
+  const ownerName = isComputer ? 'Computer' : user.name;
 
   if (!name) {
     return c.json({ error: 'Team name is required.' }, 400);
@@ -746,15 +884,30 @@ app.post('/api/leagues/:leagueId/teams', async (c) => {
     return c.json({ error: 'A team with that name already exists in the league.' }, 409);
   }
 
+  if (isComputer) {
+    await ensureLeagueCommissioner(c.env.DB, user.id, league.id);
+  } else if (league.teams.some((team) => !team.isComputer && team.ownerUserId === user.id)) {
+    return c.json({ error: 'You already own a team in this league.' }, 409);
+  }
+
+  let catalogPlayers = await getEligiblePlayers(c.env.DB, ['QB', 'RB', 'WR', 'TE', 'K', 'DEF']);
+  if (catalogPlayers.length === 0) {
+    await syncNflversePlayers(c.env);
+    catalogPlayers = await getEligiblePlayers(c.env.DB, ['QB', 'RB', 'WR', 'TE', 'K', 'DEF']);
+  }
+
   const team: Team = {
     id: crypto.randomUUID(),
     leagueId: league.id,
     name,
     ownerName,
-    cards: generateStarterDeck(),
+    ownerUserId: isComputer ? undefined : user.id,
+    isComputer,
+    cards: generateStarterDeck(catalogPlayers),
     lineup: [],
     pendingBooster: [],
   };
+  setComputerLineup(team);
 
   await saveTeam(c.env.DB, league.id, team);
   league.teams.push(team);
@@ -856,6 +1009,15 @@ app.post('/api/leagues/:leagueId/resolve-week', async (c) => {
         continue;
       }
 
+      setComputerLineup(homeTeam);
+      setComputerLineup(awayTeam);
+      if (homeTeam.isComputer) {
+        await saveTeam(c.env.DB, league.id, homeTeam);
+      }
+      if (awayTeam.isComputer) {
+        await saveTeam(c.env.DB, league.id, awayTeam);
+      }
+
       if (homeTeam.lineup.length === 0 || awayTeam.lineup.length === 0) {
         return c.json({ error: 'Every team in the current week must submit a lineup first.' }, 409);
       }
@@ -943,6 +1105,7 @@ app.post('/api/leagues/:leagueId/advance-season', async (c) => {
 
     for (const team of league.teams) {
       team.lineup = [];
+      setComputerLineup(team);
       await saveTeam(c.env.DB, league.id, team);
     }
 
@@ -984,6 +1147,7 @@ app.post('/api/teams/:teamId/lineup', async (c) => {
   }
 
   const team = await ensureTeam(matchedLeague, c.req.param('teamId'));
+  ensureTeamOwner(team, user.id);
   const payload = await c.req.json<{ selectedCardIds: string[] }>();
   const selectedCardIds = Array.from(new Set(payload?.selectedCardIds ?? []));
 
@@ -1022,12 +1186,54 @@ app.post('/api/teams/:teamId/booster', async (c) => {
   }
 
   const team = await ensureTeam(matchedLeague, c.req.param('teamId'));
-  const booster = generateBoosterPack();
+  ensureTeamOwner(team, user.id);
+  const catalogPlayers = await getEligiblePlayers(c.env.DB, ['QB', 'RB', 'WR', 'TE', 'K', 'DEF']);
+  if (catalogPlayers.length === 0) {
+    return c.json({ error: 'Player catalog is unavailable. Sync player data and try again.' }, 503);
+  }
+  const booster = generateBoosterPack(catalogPlayers);
   team.pendingBooster = booster;
   matchedLeague.updatedAt = new Date().toISOString();
   await saveTeam(c.env.DB, matchedLeague.id, team);
   await saveLeague(c.env.DB, matchedLeague);
   return c.json({ teamId: team.id, booster });
+});
+
+app.delete('/api/teams/:teamId/cards/:cardId', async (c) => {
+  const user = await requireUser(c);
+  const rows = await c.env.DB.prepare('SELECT * FROM leagues ORDER BY updated_at DESC').all<any>();
+  let matchedLeague: League | null = null;
+
+  for (const row of rows.results ?? []) {
+    const maybe = await ensureLeague(c.env.DB, row.id);
+    if (maybe.teams.some((team) => team.id === c.req.param('teamId'))) {
+      await ensureUserLeagueMembership(c.env.DB, user.id, maybe.id);
+      matchedLeague = maybe;
+      break;
+    }
+  }
+
+  if (!matchedLeague) {
+    return c.json({ error: 'Team not found.' }, 404);
+  }
+
+  const team = await ensureTeam(matchedLeague, c.req.param('teamId'));
+  ensureTeamOwner(team, user.id);
+  const dropRestriction = getDropRestriction(team.cards, c.req.param('cardId'));
+  if (dropRestriction === 'Card not found on this roster') {
+    return c.json({ error: 'Card not found on this roster.' }, 404);
+  }
+  if (dropRestriction) {
+    return c.json({ error: dropRestriction }, 409);
+  }
+
+  const nextCards = team.cards.filter((card) => card.id !== c.req.param('cardId'));
+  team.cards = nextCards;
+  team.lineup = team.lineup.filter((card) => card.id !== c.req.param('cardId'));
+  matchedLeague.updatedAt = new Date().toISOString();
+  await saveTeam(c.env.DB, matchedLeague.id, team);
+  await saveLeague(c.env.DB, matchedLeague);
+  return c.json({ teamId: team.id, removedCardId: c.req.param('cardId'), rosterCount: team.cards.length });
 });
 
 app.post('/api/teams/:teamId/booster/discard', async (c) => {
@@ -1049,6 +1255,7 @@ app.post('/api/teams/:teamId/booster/discard', async (c) => {
   }
 
   const team = await ensureTeam(matchedLeague, c.req.param('teamId'));
+  ensureTeamOwner(team, user.id);
   const payload = await c.req.json<{ discardCardIds: string[] }>();
   const discardCardIds = payload?.discardCardIds ?? [];
 
@@ -1085,6 +1292,10 @@ app.post('/api/trades', async (c) => {
   await ensureUserLeagueMembership(c.env.DB, user.id, league.id);
   const fromTeam = await ensureTeam(league, payload.fromTeamId);
   const toTeam = await ensureTeam(league, payload.toTeamId);
+  ensureTeamOwner(fromTeam, user.id);
+  if (toTeam.isComputer) {
+    return c.json({ error: 'Computer teams cannot participate in trades.' }, 400);
+  }
 
   if (!isTradeValid(fromTeam, toTeam, payload.offeredCardIds, payload.requestedCardIds)) {
     return c.json({ error: 'Trade does not preserve the valid roster structure.' }, 400);
@@ -1153,6 +1364,7 @@ app.post('/api/trades/:tradeId/decision', async (c) => {
 
     const fromTeam = await ensureTeam(league, tradeRow.from_team_id);
     const toTeam = await ensureTeam(league, tradeRow.to_team_id);
+    ensureTeamOwner(toTeam, user.id);
     const offeredCardIds: string[] = JSON.parse(tradeRow.offered_cards_json ?? '[]');
     const requestedCardIds: string[] = JSON.parse(tradeRow.requested_cards_json ?? '[]');
 
@@ -1236,4 +1448,9 @@ app.get('/api/trades', async (c) => {
   return c.json(trades);
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  scheduled: async (_controller: ScheduledController, env: Bindings, context: ExecutionContext) => {
+    context.waitUntil(syncNflversePlayers(env));
+  },
+};

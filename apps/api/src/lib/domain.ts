@@ -6,10 +6,15 @@ export type CardPosition = StarterPosition | FlexPosition;
 
 export type Card = {
   id: string;
+  playerId?: string;
+  gsisId?: string;
   position: CardPosition;
   name: string;
   team: string;
   rarity: 'common' | 'rare' | 'legend';
+  jerseyNumber?: number;
+  rosterStatus?: string;
+  headshotUrl?: string;
 };
 
 export type Team = {
@@ -17,6 +22,8 @@ export type Team = {
   leagueId: string;
   name: string;
   ownerName: string;
+  ownerUserId?: string;
+  isComputer: boolean;
   cards: Card[];
   lineup: Card[];
   pendingBooster: Card[];
@@ -58,47 +65,43 @@ export type TradeOffer = {
   status: 'pending' | 'accepted' | 'rejected';
 };
 
-const PLAYER_LIBRARY: Record<StarterPosition, string[]> = {
-  QB: ['Patrick Mahomes', 'Josh Allen', 'Joe Burrow', 'Jalen Hurts', 'Lamar Jackson'],
-  RB: ['Christian McCaffrey', 'Breece Hall', 'Bijan Robinson', 'Saquon Barkley', 'Joe Mixon'],
-  WR: ["Ja'Marr Chase", 'Amon-Ra St. Brown', 'CeeDee Lamb', 'Puka Nacua', 'Mike Evans'],
-  TE: ['Sam LaPorta', "T.J. Hockenson", 'George Kittle', 'Mark Andrews', 'Dallas Goedert'],
-  K: ['Jake Elliott', 'Jake Moody', 'Brandon Aubrey', 'Justin Tucker', 'Younghoe Koo'],
-  DEF: ['Chiefs', 'Bills', 'Ravens', 'Eagles', 'Bears'],
+type CatalogCardPlayer = {
+  id: string;
+  gsisId: string | null;
+  name: string;
+  position: CardPosition;
+  team: string;
+  jerseyNumber: number | null;
+  rosterStatus: string;
+  headshotUrl: string | null;
 };
-
-const EXTRA_LIBRARY = [...Object.entries(PLAYER_LIBRARY).flatMap(([position, players]) =>
-  players.map((name) => ({ name, position: position as StarterPosition })),
-)];
 
 function randomItem<T>(items: T[]): T {
   const index = Math.floor(Math.random() * items.length);
   return items[index];
 }
 
-function makeCard(position: CardPosition, team: string): Card {
-  const list = position === 'QB'
-    ? PLAYER_LIBRARY.QB
-    : position === 'RB'
-      ? PLAYER_LIBRARY.RB
-      : position === 'WR'
-        ? PLAYER_LIBRARY.WR
-        : position === 'TE'
-          ? PLAYER_LIBRARY.TE
-          : position === 'K'
-            ? PLAYER_LIBRARY.K
-            : PLAYER_LIBRARY.DEF;
-
+function makeCard(players: CatalogCardPlayer[], position: CardPosition, team: string): Card {
+  const candidates = players.filter((player) => player.position === position);
+  if (candidates.length === 0) {
+    throw new Error(`Player catalog has no eligible ${position} players`);
+  }
+  const player = randomItem(candidates);
   return {
     id: `${position}-${Math.random().toString(36).slice(2, 10)}`,
+    playerId: player.id,
+    gsisId: player.gsisId ?? undefined,
     position,
-    name: randomItem(list),
-    team,
+    name: player.name,
+    team: player.team,
+    jerseyNumber: player.jerseyNumber ?? undefined,
+    rosterStatus: player.rosterStatus,
+    headshotUrl: player.headshotUrl ?? undefined,
     rarity: Math.random() > 0.8 ? 'legend' : Math.random() > 0.5 ? 'rare' : 'common',
   };
 }
 
-export function generateStarterDeck(): Card[] {
+export function generateStarterDeck(players: CatalogCardPlayer[]): Card[] {
   const cards: Card[] = [];
   const required: Array<{ position: CardPosition; count: number }> = [
     { position: 'QB', count: 1 },
@@ -111,25 +114,25 @@ export function generateStarterDeck(): Card[] {
 
   for (const requirement of required) {
     for (let index = 0; index < requirement.count; index += 1) {
-      cards.push(makeCard(requirement.position, 'Starter'));
+      cards.push(makeCard(players, requirement.position, 'Starter'));
     }
   }
 
   const flexPosition: FlexPosition = randomItem(['RB', 'WR', 'TE']);
-  cards.push(makeCard(flexPosition, 'Starter'));
+  cards.push(makeCard(players, flexPosition, 'Starter'));
 
   for (let index = 0; index < 5; index += 1) {
-    const extra = randomItem(EXTRA_LIBRARY);
-    cards.push({ ...makeCard(extra.position, 'Starter'), name: extra.name });
+    const extra = randomItem(players);
+    cards.push(makeCard(players, extra.position, 'Starter'));
   }
 
   return cards;
 }
 
-export function generateBoosterPack(): Card[] {
+export function generateBoosterPack(players: CatalogCardPlayer[]): Card[] {
   return Array.from({ length: 3 }, () => {
     const position = randomItem(['QB', 'RB', 'WR', 'TE', 'K', 'DEF'] as const);
-    return makeCard(position, 'Booster');
+    return makeCard(players, position, 'Booster');
   });
 }
 
@@ -159,7 +162,8 @@ export function getRosterSummary(cards: Card[]) {
 
 export function isValidRoster(cards: Card[]) {
   const counts = getRosterSummary(cards).counts;
-  const coreValid =
+  return cards.length >= 9 &&
+    cards.length <= TEAM_CARD_LIMIT + 3 &&
     counts.QB >= 1 &&
     counts.RB >= 2 &&
     counts.WR >= 2 &&
@@ -167,8 +171,31 @@ export function isValidRoster(cards: Card[]) {
     counts.K >= 1 &&
     counts.DEF >= 1 &&
     counts.RB + counts.WR + counts.TE >= 5;
+}
 
-  return coreValid && cards.length === TEAM_CARD_LIMIT;
+export function getDropRestriction(cards: Card[], cardId: string) {
+  const card = cards.find((candidate) => candidate.id === cardId);
+  if (!card) {
+    return 'Card not found on this roster';
+  }
+
+  const remaining = cards.filter((candidate) => candidate.id !== cardId);
+  const counts = getRosterSummary(remaining).counts;
+  const minimums: Record<CardPosition, number> = { QB: 1, RB: 2, WR: 2, TE: 1, K: 1, DEF: 1 };
+
+  if (counts[card.position] < minimums[card.position]) {
+    return `${card.position} is required for a starting slot. You need at least ${minimums[card.position]} ${card.position} card${minimums[card.position] === 1 ? '' : 's'}.`;
+  }
+
+  if (remaining.length < 9) {
+    return 'A roster must contain at least 9 cards.';
+  }
+
+  if (counts.RB + counts.WR + counts.TE < 5) {
+    return 'RB, WR, and TE cards must fill the two RB, two WR, one TE, and flex starting slots.';
+  }
+
+  return null;
 }
 
 const SCORE_BY_POSITION: Record<CardPosition, number> = {
@@ -267,6 +294,8 @@ export function generateSchedule(teams: Team[]): Match[] {
       leagueId: 'league',
       name: 'Bye',
       ownerName: 'Bye',
+      ownerUserId: undefined,
+      isComputer: true,
       cards: [],
       lineup: [],
       pendingBooster: [],
