@@ -2,6 +2,8 @@ node_modules
 apps/web/dist
 apps/api/dist
 .env
+.dev.vars
+.dev.vars.*
 .DS_Store
 npm-debug.log*
 

@@ -18,6 +18,7 @@ export type Team = {
   name: string;
   ownerName: string;
   cards: Card[];
+  lineup: Card[];
   pendingBooster: Card[];
 };
 
@@ -28,7 +29,11 @@ export type Match = {
   homeTeamName: string;
   awayTeamId: string;
   awayTeamName: string;
+  phase?: 'regular' | 'playoff';
   winner?: string;
+  homeScore?: number;
+  awayScore?: number;
+  resolvedAt?: string;
 };
 
 export type League = {
@@ -38,6 +43,8 @@ export type League = {
   invites: string[];
   teams: Team[];
   schedule: Match[];
+  currentWeek: number;
+  seasonStatus: 'setup' | 'active' | 'playoffs' | 'complete';
   updatedAt: string;
 };
 
@@ -164,6 +171,88 @@ export function isValidRoster(cards: Card[]) {
   return coreValid && cards.length === TEAM_CARD_LIMIT;
 }
 
+const SCORE_BY_POSITION: Record<CardPosition, number> = {
+  QB: 24,
+  RB: 18,
+  WR: 18,
+  TE: 16,
+  K: 10,
+  DEF: 12,
+};
+
+const RARITY_MODIFIER = {
+  common: 1,
+  rare: 2,
+  legend: 3,
+} as const;
+
+export function calculateLineupScore(cards: Card[]): number {
+  if (cards.length === 0) {
+    return 0;
+  }
+
+  return cards.reduce((total, card) => {
+    const base = SCORE_BY_POSITION[card.position] ?? 0;
+    const rarityBonus = RARITY_MODIFIER[card.rarity] ?? 1;
+    return total + base + rarityBonus;
+  }, 0);
+}
+
+export type TeamStanding = {
+  teamId: string;
+  teamName: string;
+  wins: number;
+  losses: number;
+  ties: number;
+};
+
+export function computeStandings(teams: Team[], matches: Match[]): TeamStanding[] {
+  const standings = new Map<string, TeamStanding>();
+
+  for (const team of teams) {
+    standings.set(team.id, {
+      teamId: team.id,
+      teamName: team.name,
+      wins: 0,
+      losses: 0,
+      ties: 0,
+    });
+  }
+
+  for (const match of matches) {
+    if (!match.winner || match.phase === 'playoff') {
+      continue;
+    }
+
+    const home = standings.get(match.homeTeamId);
+    const away = standings.get(match.awayTeamId);
+
+    if (!home || !away) {
+      continue;
+    }
+
+    if (match.winner === match.homeTeamId) {
+      home.wins += 1;
+      away.losses += 1;
+    } else if (match.winner === match.awayTeamId) {
+      away.wins += 1;
+      home.losses += 1;
+    }
+  }
+
+  return [...standings.values()].sort((left, right) => {
+    if (right.wins !== left.wins) {
+      return right.wins - left.wins;
+    }
+
+    if (left.losses !== right.losses) {
+      return left.losses - right.losses;
+    }
+
+    return left.teamName.localeCompare(right.teamName);
+  });
+}
+
 export function generateSchedule(teams: Team[]): Match[] {
   if (teams.length < 2) {
     return [];
@@ -179,6 +268,7 @@ export function generateSchedule(teams: Team[]): Match[] {
       name: 'Bye',
       ownerName: 'Bye',
       cards: [],
+      lineup: [],
       pendingBooster: [],
     } as Team);
   }
@@ -204,18 +294,40 @@ export function generateSchedule(teams: Team[]): Match[] {
         homeTeamName: home.name,
         awayTeamId: away.id,
         awayTeamName: away.name,
+        phase: 'regular',
       });
     }
 
     const lastTeam = rotation.pop();
-    const rotated = rotation.slice(1);
     if (lastTeam) {
       rotation.splice(1, 0, lastTeam);
     }
-    rotation.splice(1, rotation.length - 1, ...rotated);
   }
 
   return matches;
+}
+
+export function generatePlayoffRound(teams: Team[], week: number, isFinal = false): Match[] {
+  if (teams.length < 2) {
+    return [];
+  }
+
+  const pairings = isFinal
+    ? [[teams[0], teams[1]]]
+    : [
+        [teams[0], teams[3]],
+        [teams[1], teams[2]],
+      ];
+
+  return pairings.map(([home, away], index) => ({
+    id: `playoff-${week}-${index}`,
+    week,
+    homeTeamId: home.id,
+    homeTeamName: home.name,
+    awayTeamId: away.id,
+    awayTeamName: away.name,
+    phase: 'playoff',
+  }));
 }
 
 export function isTradeValid(
