@@ -472,15 +472,6 @@ button:disabled {
  margin: 0;
 }
 
-.counts-grid {
- display: grid;
- grid-template-columns: repeat(3, minmax(0, 1fr));
- gap: 8px;
- margin-bottom: 12px;
- color: #dfe8ff;
- font-size: 0.8rem;
-}
-
 .roster-filter-bar {
  display: flex;
  align-items: center;

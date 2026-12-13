@@ -1024,15 +1024,6 @@ function App() {
                   </form>
                 )}
 
-                <div className="counts-grid">
-                  <span>QB {getRosterCounts(myTeam.cards).QB}</span>
-                  <span>RB {getRosterCounts(myTeam.cards).RB}</span>
-                  <span>WR {getRosterCounts(myTeam.cards).WR}</span>
-                  <span>TE {getRosterCounts(myTeam.cards).TE}</span>
-                  <span>K {getRosterCounts(myTeam.cards).K}</span>
-                  <span>DEF {getRosterCounts(myTeam.cards).DEF}</span>
-                </div>
-
                 <div className="roster-filter-bar">
                   <div>
                     <strong>Filter roster</strong>
