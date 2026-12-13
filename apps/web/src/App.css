@@ -833,6 +833,22 @@ button:disabled {
  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.24);
 }
 
+.clickable-card {
+ cursor: pointer;
+ transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.clickable-card:hover {
+ border-color: rgba(142, 197, 255, 0.72);
+ transform: translateY(-2px);
+ box-shadow: 0 16px 30px rgba(0, 0, 0, 0.32);
+}
+
+.clickable-card:focus-visible {
+ outline: 3px solid #8ec5ff;
+ outline-offset: 3px;
+}
+
 .player-card.rarity-rare {
  border-color: rgba(108, 199, 255, 0.72);
  box-shadow: 0 0 0 1px rgba(108, 199, 255, 0.12), 0 12px 24px rgba(0, 65, 120, 0.24);
@@ -952,6 +968,112 @@ button:disabled {
  text-overflow: ellipsis;
  text-transform: capitalize;
  white-space: nowrap;
+}
+
+.player-stats-backdrop {
+ z-index: 1100;
+}
+
+.player-stats-modal {
+ width: min(700px, 100%);
+ padding: 26px;
+ background: linear-gradient(160deg, #14243a, #080f19);
+ border: 1px solid rgba(146, 164, 194, 0.28);
+ border-radius: 18px;
+ box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55);
+}
+
+.player-stats-header,
+.player-stats-identity {
+ display: flex;
+ align-items: center;
+}
+
+.player-stats-header {
+ justify-content: space-between;
+ gap: 18px;
+ margin-bottom: 22px;
+}
+
+.player-stats-identity {
+ gap: 16px;
+ min-width: 0;
+}
+
+.player-stats-identity h2,
+.player-stats-identity p {
+ margin-bottom: 3px;
+}
+
+.player-stats-identity > div:last-child > p:last-child {
+ color: #9fb6d2;
+}
+
+.player-stats-portrait {
+ display: flex;
+ align-items: center;
+ justify-content: center;
+ flex: 0 0 100px;
+ width: 100px;
+ height: 100px;
+ overflow: hidden;
+ background: rgba(8, 13, 20, 0.72);
+ border: 1px solid rgba(142, 197, 255, 0.2);
+ border-radius: 14px;
+}
+
+.player-stats-portrait img {
+ width: 100%;
+ height: 100%;
+ object-fit: contain;
+}
+
+.player-stats-portrait span {
+ color: #8ec5ff;
+ font-size: 2rem;
+ font-weight: 900;
+}
+
+.season-stats-grid {
+ display: grid;
+ grid-template-columns: repeat(3, minmax(0, 1fr));
+ gap: 10px;
+}
+
+.season-stat {
+ display: flex;
+ flex-direction: column;
+ gap: 3px;
+ padding: 16px;
+ background: rgba(142, 197, 255, 0.06);
+ border: 1px solid rgba(142, 197, 255, 0.14);
+ border-radius: 11px;
+}
+
+.season-stat strong {
+ color: #f6f9ff;
+ font-size: 1.35rem;
+}
+
+.season-stat span {
+ color: #9fb6d2;
+ font-size: 0.74rem;
+}
+
+.stats-loading,
+.stats-source {
+ color: #8fa7c3;
+}
+
+.stats-loading {
+ padding: 30px;
+ text-align: center;
+}
+
+.stats-source {
+ margin: 16px 0 0;
+ font-size: 0.68rem;
+ text-align: right;
 }
 
 .check-meta {
@@ -1277,6 +1399,24 @@ button:disabled {
  .award-review-modal {
    max-height: calc(100vh - 20px);
    padding: 16px;
+ }
+
+ .season-stats-grid {
+   grid-template-columns: repeat(2, minmax(0, 1fr));
+ }
+
+ .player-stats-identity {
+   align-items: flex-start;
+ }
+
+ .player-stats-portrait {
+   flex-basis: 72px;
+   width: 72px;
+   height: 72px;
+ }
+
+ .player-stats-header {
+   align-items: flex-start;
  }
 
  .award-card-actions,

@@ -3,6 +3,8 @@ import './App.css'
 
 type Card = {
   id: string
+  playerId?: string
+  gsisId?: string
   name: string
   position: string
   team: string
@@ -92,6 +94,12 @@ type AwardReview = {
   cards: Card[]
 }
 
+type PlayerSeasonStats = {
+  season: number
+  games: number
+  stats: Array<{ label: string; value: number; format?: 'percent' | 'decimal' }>
+}
+
 const POSITION_FILTERS: PositionFilter[] = ['ALL', 'QB', 'RB', 'WR', 'TE', 'K', 'DEF']
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? '/api'
 const TOKEN_KEY = 'football-card-fantasy-token'
@@ -173,11 +181,23 @@ function PositionFilters({ value, onChange, label = 'Filter players by position'
   )
 }
 
-function PlayerCard({ card }: { card: Card }) {
+function PlayerCard({ card, onSelect }: { card: Card; onSelect?: (card: Card) => void }) {
   const initials = card.name.split(' ').map((part) => part[0]).slice(0, 2).join('')
 
   return (
-    <article className={`player-card rarity-${card.rarity}`} aria-label={`${card.name}, ${card.position}`}>
+    <article
+      className={onSelect ? `player-card rarity-${card.rarity} clickable-card` : `player-card rarity-${card.rarity}`}
+      aria-label={`${card.name}, ${card.position}${onSelect ? '. View season stats' : ''}`}
+      role={onSelect ? 'button' : undefined}
+      tabIndex={onSelect ? 0 : undefined}
+      onClick={onSelect ? () => onSelect(card) : undefined}
+      onKeyDown={onSelect ? (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          onSelect(card)
+        }
+      } : undefined}
+    >
       <div className="player-card-visual">
         <span className="player-position">{card.position}</span>
         {card.headshotUrl ? (
@@ -202,12 +222,82 @@ function PlayerCard({ card }: { card: Card }) {
   )
 }
 
-function AwardReviewModal({ review, saving, errorMessage, onClose, onSave }: {
+function PlayerStatsModal({ card, onClose }: { card: Card; onClose: () => void }) {
+  const [stats, setStats] = useState<PlayerSeasonStats | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    const params = new URLSearchParams({ position: card.position, team: card.team })
+    if (card.gsisId) {
+      params.set('gsisId', card.gsisId)
+    }
+
+    void apiRequest<PlayerSeasonStats>(`/player-data/stats?${params}`)
+      .then(setStats)
+      .catch((loadError: unknown) => setError(loadError instanceof Error ? loadError.message : 'Unable to load player stats.'))
+      .finally(() => setLoading(false))
+  }, [card])
+
+  const formatStat = (stat: PlayerSeasonStats['stats'][number]) => {
+    if (stat.format === 'percent') {
+      return `${stat.value.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`
+    }
+    if (stat.format === 'decimal') {
+      return stat.value.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+    }
+    return stat.value.toLocaleString()
+  }
+
+  return (
+    <div className="modal-backdrop player-stats-backdrop" role="presentation" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) {
+        onClose()
+      }
+    }}>
+      <section className="player-stats-modal" role="dialog" aria-modal="true" aria-labelledby="player-stats-title">
+        <div className="player-stats-header">
+          <div className="player-stats-identity">
+            <div className="player-stats-portrait">
+              {card.headshotUrl ? <img src={card.headshotUrl} alt={card.name} /> : <span>{card.name.split(' ').map((part) => part[0]).slice(0, 2).join('')}</span>}
+            </div>
+            <div>
+              <p className="eyebrow">{card.position} · {card.team}{card.jerseyNumber !== undefined ? ` · #${card.jerseyNumber}` : ''}</p>
+              <h2 id="player-stats-title">{card.name}</h2>
+              <p>{stats ? `${stats.season} season · ${stats.games} game${stats.games === 1 ? '' : 's'}` : `${new Date().getFullYear()} season`}</p>
+            </div>
+          </div>
+          <button type="button" className="icon-button" onClick={onClose} aria-label="Close player stats">×</button>
+        </div>
+        {loading && <p className="stats-loading">Loading season stats…</p>}
+        {error && <div className="banner error" role="alert">{error}</div>}
+        {!loading && !error && stats && (
+          stats.stats.length > 0 && stats.games > 0 ? (
+            <div className="season-stats-grid">
+              {stats.stats.map((stat) => (
+                <div key={stat.label} className="season-stat">
+                  <strong>{formatStat(stat)}</strong>
+                  <span>{stat.label}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="empty-lane">No regular-season stats are available yet.</p>
+          )
+        )}
+        <p className="stats-source">Regular-season totals from nflverse. Fantasy points use PPR scoring.</p>
+      </section>
+    </div>
+  )
+}
+
+function AwardReviewModal({ review, saving, errorMessage, onClose, onSave, onSelectCard }: {
   review: AwardReview
   saving: boolean
   errorMessage: string
   onClose: () => void
   onSave: (discardCardIds: string[]) => void
+  onSelectCard: (card: Card) => void
 }) {
   const [discardCardIds, setDiscardCardIds] = useState<string[]>([])
   const [positionFilter, setPositionFilter] = useState<PositionFilter>('ALL')
@@ -242,7 +332,7 @@ function AwardReviewModal({ review, saving, errorMessage, onClose, onSave }: {
             const discarded = discardCardIds.includes(card.id)
             return (
               <div key={card.id} className={discarded ? 'award-card discarded' : 'award-card'}>
-                <PlayerCard card={card} />
+                <PlayerCard card={card} onSelect={onSelectCard} />
                 <div className="award-card-actions">
                   <button type="button" className={discarded ? 'secondary-button' : ''} onClick={() => setDiscarded(card.id, false)} aria-pressed={!discarded}>Keep</button>
                   <button type="button" className={discarded ? 'danger-button' : 'secondary-button'} onClick={() => setDiscarded(card.id, true)} aria-pressed={discarded}>Discard</button>
@@ -292,6 +382,7 @@ function App() {
   const [cardPendingDrop, setCardPendingDrop] = useState<{ teamId: string; card: Card } | null>(null)
   const [awardReview, setAwardReview] = useState<AwardReview | null>(null)
   const [awardSaving, setAwardSaving] = useState(false)
+  const [selectedStatsCard, setSelectedStatsCard] = useState<Card | null>(null)
   const [rosterPositionFilter, setRosterPositionFilter] = useState<PositionFilter>('ALL')
   const [lineupSaving, setLineupSaving] = useState(false)
   const [statusMessage, setStatusMessage] = useState('')
@@ -1047,7 +1138,7 @@ function App() {
                         .filter((card) => rosterPositionFilter === 'ALL' || card.position === rosterPositionFilter)
                         .map((card) => (
                           <div key={card.id} className="roster-card-action">
-                            <PlayerCard card={card} />
+                            <PlayerCard card={card} onSelect={setSelectedStatsCard} />
                             <div className="roster-actions">
                               <button type="button" className="secondary-button" onClick={() => {
                                 if (swapCandidateId) {
@@ -1088,7 +1179,7 @@ function App() {
                         .filter((card) => rosterPositionFilter === 'ALL' || card.position === rosterPositionFilter)
                         .map((card) => (
                           <div key={card.id} className={`roster-card-action ${swapCandidateId === card.id ? 'swap-selected' : ''}`}>
-                            <PlayerCard card={card} />
+                            <PlayerCard card={card} onSelect={setSelectedStatsCard} />
                             <div className="roster-actions">
                               <button type="button" onClick={() => {
                                 const starters = lineupDrafts[myTeam.id] ?? []
@@ -1404,7 +1495,11 @@ function App() {
           errorMessage={errorMessage}
           onClose={() => setAwardReview(null)}
           onSave={(discardCardIds) => void saveAwardChoices(discardCardIds)}
+          onSelectCard={setSelectedStatsCard}
         />
+      )}
+      {selectedStatsCard && (
+        <PlayerStatsModal card={selectedStatsCard} onClose={() => setSelectedStatsCard(null)} />
       )}
       {cardPendingDrop && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {

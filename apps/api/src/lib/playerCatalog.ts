@@ -16,6 +16,18 @@ export type CatalogPlayer = {
   headshotUrl: string | null;
 };
 
+export type PlayerSeasonStat = {
+  label: string;
+  value: number;
+  format?: 'percent' | 'decimal';
+};
+
+export type PlayerSeasonStats = {
+  season: number;
+  games: number;
+  stats: PlayerSeasonStat[];
+};
+
 type SyncResult = {
   syncId: string;
   season: number;
@@ -28,6 +40,11 @@ type SyncResult = {
 const ELIGIBLE_POSITIONS = new Set(['QB', 'RB', 'WR', 'TE', 'K']);
 const ELIGIBLE_STATUSES = new Set(['ACT']);
 const SOURCE = 'nflverse';
+let playerStatsCache: {
+  season: number;
+  fetchedAt: number;
+  rows: Array<Record<string, string>>;
+} | null = null;
 
 function parseCsv(text: string) {
   const rows: string[][] = [];
@@ -82,6 +99,101 @@ function getNflSeason(configured?: string) {
 
   const now = new Date();
   return now.getMonth() <= 1 ? now.getFullYear() - 1 : now.getFullYear();
+}
+
+function numberValue(row: Record<string, string>, column: string) {
+  const value = Number(row[column]);
+  return Number.isFinite(value) ? value : 0;
+}
+
+export async function getPlayerSeasonStats(
+  env: CatalogBindings,
+  player: { gsisId?: string; position: string; team: string },
+): Promise<PlayerSeasonStats> {
+  const season = getNflSeason(env.NFLVERSE_SEASON);
+  if (!playerStatsCache || playerStatsCache.season !== season || Date.now() - playerStatsCache.fetchedAt > 60 * 60 * 1000) {
+    const url = `https://github.com/nflverse/nflverse-data/releases/download/stats_player/stats_player_week_${season}.csv`;
+    const response = await fetch(url, {
+      headers: { 'User-Agent': 'football-card-fantasy/player-stats' },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) {
+      throw new Error(`nflverse stats request failed with ${response.status}`);
+    }
+
+    const rows = parseCsv(await response.text());
+    const headers = rows[0] ?? [];
+    const records = rows.slice(1).map((row) => Object.fromEntries(headers.map((header, index) => [header, row[index] ?? ''])));
+    playerStatsCache = { season, fetchedAt: Date.now(), rows: records };
+  }
+
+  const playerRows = playerStatsCache.rows.filter((row) => (
+    row.season_type === 'REG' &&
+    (player.position === 'DEF'
+      ? row.team === player.team
+      : !!player.gsisId && row.player_id === player.gsisId)
+  ));
+  const sum = (column: string) => playerRows.reduce((total, row) => total + numberValue(row, column), 0);
+  const statsByPosition: Record<string, PlayerSeasonStat[]> = {
+    QB: [
+      { label: 'Passing yards', value: sum('passing_yards') },
+      { label: 'Passing TDs', value: sum('passing_tds') },
+      { label: 'Interceptions', value: sum('passing_interceptions') },
+      { label: 'Completion rate', value: sum('attempts') > 0 ? sum('completions') / sum('attempts') * 100 : 0, format: 'percent' },
+      { label: 'Completions', value: sum('completions') },
+      { label: 'Attempts', value: sum('attempts') },
+      { label: 'Rushing yards', value: sum('rushing_yards') },
+      { label: 'Fantasy points', value: sum('fantasy_points_ppr'), format: 'decimal' },
+    ],
+    RB: [
+      { label: 'Rushing yards', value: sum('rushing_yards') },
+      { label: 'Rushing TDs', value: sum('rushing_tds') },
+      { label: 'Carries', value: sum('carries') },
+      { label: 'Receptions', value: sum('receptions') },
+      { label: 'Receiving yards', value: sum('receiving_yards') },
+      { label: 'Receiving TDs', value: sum('receiving_tds') },
+      { label: 'Fantasy points', value: sum('fantasy_points_ppr'), format: 'decimal' },
+    ],
+    WR: [
+      { label: 'Receiving yards', value: sum('receiving_yards') },
+      { label: 'Receiving TDs', value: sum('receiving_tds') },
+      { label: 'Receptions', value: sum('receptions') },
+      { label: 'Targets', value: sum('targets') },
+      { label: 'Rushing yards', value: sum('rushing_yards') },
+      { label: 'Fantasy points', value: sum('fantasy_points_ppr'), format: 'decimal' },
+    ],
+    TE: [
+      { label: 'Receiving yards', value: sum('receiving_yards') },
+      { label: 'Receiving TDs', value: sum('receiving_tds') },
+      { label: 'Receptions', value: sum('receptions') },
+      { label: 'Targets', value: sum('targets') },
+      { label: 'Fantasy points', value: sum('fantasy_points_ppr'), format: 'decimal' },
+    ],
+    K: [
+      { label: 'Field goals made', value: sum('fg_made') },
+      { label: 'Field goals attempted', value: sum('fg_att') },
+      { label: 'Extra points made', value: sum('pat_made') },
+      { label: 'Extra points attempted', value: sum('pat_att') },
+      { label: 'Field goal rate', value: sum('fg_att') > 0 ? sum('fg_made') / sum('fg_att') * 100 : 0, format: 'percent' },
+      { label: 'Longest field goal', value: Math.max(0, ...playerRows.map((row) => numberValue(row, 'fg_long'))) },
+      { label: 'Fantasy points', value: sum('fantasy_points_ppr'), format: 'decimal' },
+    ],
+    DEF: [
+      { label: 'Tackles', value: sum('def_tackles_solo') + sum('def_tackle_assists') },
+      { label: 'Sacks', value: sum('def_sacks'), format: 'decimal' },
+      { label: 'Interceptions', value: sum('def_interceptions') },
+      { label: 'Fumbles forced', value: sum('def_fumbles_forced') },
+      { label: 'Defensive TDs', value: sum('def_tds') },
+    ],
+  };
+
+  return {
+    season,
+    games: new Set(playerRows.map((row) => row.game_id)).size,
+    stats: statsByPosition[player.position] ?? [
+      { label: 'Fantasy points', value: sum('fantasy_points_ppr'), format: 'decimal' },
+    ],
+  };
 }
 
 export async function ensurePlayerCatalog(db: D1Database) {

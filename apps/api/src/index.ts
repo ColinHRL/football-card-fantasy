@@ -17,6 +17,7 @@ import {
 import {
   ensurePlayerCatalog,
   getEligiblePlayers,
+  getPlayerSeasonStats,
   getPlayerSyncStatus,
   syncNflversePlayers,
 } from './lib/playerCatalog';
@@ -483,6 +484,22 @@ app.get('/api/health', (c) => c.json({ ok: true, app: 'football-card-fantasy' })
 
 app.get('/api/player-data/status', async (c) => {
   return c.json(await getPlayerSyncStatus(c.env.DB));
+});
+
+app.get('/api/player-data/stats', async (c) => {
+  await requireUser(c);
+  const gsisId = c.req.query('gsisId')?.trim() || undefined;
+  const position = c.req.query('position')?.trim().toUpperCase();
+  const team = c.req.query('team')?.trim().toUpperCase();
+  if (!position || !team || !['QB', 'RB', 'WR', 'TE', 'K', 'DEF'].includes(position) || (position !== 'DEF' && !gsisId)) {
+    return c.json({ error: 'A valid player identity is required.' }, 400);
+  }
+
+  try {
+    return c.json(await getPlayerSeasonStats(c.env, { gsisId, position, team }));
+  } catch (error) {
+    return c.json({ error: error instanceof Error ? error.message : 'Unable to load player stats.' }, 502);
+  }
 });
 
 app.post('/api/player-data/sync', async (c) => {
